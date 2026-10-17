@@ -74,6 +74,11 @@ def sanitize_for_tts(text: str) -> str:
     t = re.sub(r"\?{2,}", "?", t)  # "???" → "?"
     t = re.sub(r"[ \t]{2,}", " ", t)  # espaços duplicados
     t = re.sub(r"\s+([,.!?;:])", r"\1", t)  # sem espaço antes da pontuação
+    # Colapsa pontuação repetida que o saneamento acima pode criar: num texto
+    # como "gritavam, ...brandindo", os "..." viram vírgula ao lado da vírgula
+    # já existente e resultavam em ",,". Só repete caractere — nunca insere
+    # espaço, então vírgula decimal ("3,14") continua intacta.
+    t = re.sub(r"([,;:])\1+", r"\1", t)
     return t.strip()
 
 

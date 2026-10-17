@@ -54,6 +54,17 @@ class TestSanitizeForTts:
     def test_espacos_duplicados_colapsados(self) -> None:
         assert sanitize_for_tts("a    b") == "a b"
 
+    def test_virgula_duplicada_colapsada(self) -> None:
+        # Reproduz um caso real: "...brandindo" vira ",brandindo" ao lado da
+        # vírgula de "gritavam," e produzia ",," no SRT e no texto falado.
+        assert sanitize_for_tts("gritavam, ...brandindo machados") == (
+            "gritavam,brandindo machados"
+        )
+
+    def test_virgula_decimal_preservada(self) -> None:
+        # Colapsar pontuação repetida não pode mexer em vírgula decimal (pt-BR).
+        assert sanitize_for_tts("custa 3,14 reais") == "custa 3,14 reais"
+
 
 # ---------------------------------------------------------------- split_blocks
 class TestSplitBlocks:
