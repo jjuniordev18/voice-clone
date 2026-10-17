@@ -19,6 +19,7 @@ from voice_clone.narration import (
     CHARS_PER_SECOND,
     NarrationCancelledError,
     NarrationQueue,
+    preview_script,
     sanitize_for_tts,
     script_fingerprint,
     split_blocks,
@@ -94,6 +95,46 @@ class TestSplitBlocks:
     def test_chars_por_segundo_medido(self) -> None:
         # Constante derivada de medição real (186 chars → 23,99s ≈ 7,75 cps).
         assert 7.0 <= CHARS_PER_SECOND <= 8.5
+
+
+# ---------------------------------------------------------------- preview_script
+class TestPreviewScript:
+    def test_pega_apenas_a_primeira_frase(self) -> None:
+        script = "Primeira frase da pré-escuta. Segunda frase não deve aparecer."
+        assert preview_script(script) == "Primeira frase da pré-escuta."
+
+    def test_para_no_primeiro_paragrafo(self) -> None:
+        script = "Só a primeira.\n\nDepois vem outro parágrafo."
+        assert preview_script(script) == "Só a primeira."
+
+    def test_igual_ao_primeiro_bloco_de_uma_frase(self) -> None:
+        # Invariante: quando o 1º parágrafo tem uma frase só, pré-escuta e
+        # primeiro bloco da narração coincidem — mesmo texto, mesma pontuação.
+        script = "Única frase do roteiro.\n\nOutro parágrafo aqui."
+        assert preview_script(script) == split_blocks(script)[0]
+
+    def test_corta_em_palavra_inteira(self) -> None:
+        # Cortar no meio de uma palavra deixa o resto "mudo" — ruim justamente
+        # numa pré-escuta que serve para julgar a entonação.
+        script = "Uma frase bem longa " * 20
+        assert preview_script(script, max_chars=30) == "Uma frase bem longa Uma frase"
+
+    def test_respeita_o_limite_de_caracteres(self) -> None:
+        script = "Frase bastante longa " * 30
+        assert len(preview_script(script, max_chars=50)) <= 50
+
+    def test_saneia_pontuacao_antes_de_dividir_frase(self) -> None:
+        # Sem saneamento prévio, as reticências dividiriam a frase e a pré-escuta
+        # diria só "Olá," — enquanto a narração real fala "Olá, tudo bem?".
+        assert preview_script("Olá... tudo bem? Segunda.") == "Olá, tudo bem?"
+
+    def test_max_chars_invalido_limitado_a_1(self) -> None:
+        # `max_chars=0` não pode estourar nem estourar o limite para trás.
+        assert len(preview_script("Uma frase longa demais", max_chars=0)) <= 1
+
+    def test_script_vazio_retorna_vazio(self) -> None:
+        assert preview_script("") == ""
+        assert preview_script("   \n\n  ") == ""
 
 
 # ---------------------------------------------------------------- script_fingerprint

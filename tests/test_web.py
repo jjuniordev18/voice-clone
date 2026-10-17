@@ -582,3 +582,125 @@ class TestHistorico:
         fresh = web._AppState()
         assert web._restore_history(fresh) == 0
         assert fresh.get_job("quebrado") is None
+
+
+class TestPreview:
+    """Pré-escuta: mesmo pipeline real, só que com o trecho curto."""
+
+    def test_preview_narra_so_a_primeira_frase(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/preview",
+            json={
+                "voice": "eu",
+                "text": "Primeira frase da pré-escuta. Segunda frase não deve aparecer.",
+                "tone": "dramatico",
+                "speed": 1.2,
+            },
+        )
+        assert resp.status_code == 200
+        d = resp.json()
+        # É a economia que torna a pré-escuta viável: só o começo é sintetizado.
+        assert d["text"] == "Primeira frase da pré-escuta."
+        assert "Segunda frase" not in d["text"]
+
+        job = _wait_for_job(client, d["job_id"])
+        assert job["status"] == "done"
+        assert job["kind"] == "preview"
+        assert job["tone"] == "dramatico"
+        assert client.get(f"/api/files/{d['job_id']}/mp3").status_code == 200
+
+    def test_preview_nao_entra_no_historico(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        # Pré-escuta é efêmera: poluiria o histórico a cada tom testado.
+        _seed_voice(client, make_wav)
+        d = client.post(
+            "/api/preview", json={"voice": "eu", "text": "Frase única de teste."}
+        ).json()
+        _wait_for_job(client, d["job_id"])
+
+        hist = client.get("/api/history").json()["jobs"]
+        assert all(h["id"] != d["job_id"] for h in hist)
+
+    def test_preview_nao_pula_a_fila(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        make_wav: Callable[..., Path],
+    ) -> None:
+        """Pré-escuta não é atalho do pool: espera a narração em execução."""
+        gate = _GateSynth(FakeSynthesizer())
+        monkeypatch.setattr(web._state, "synthesizer", gate)
+        _seed_voice(client, make_wav)
+
+        narrate = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois."}
+        ).json()
+        assert gate.entered.wait(timeout=5.0)  # narração ocupou o único worker
+
+        preview = client.post(
+            "/api/preview", json={"voice": "eu", "text": "Frase curta."}
+        ).json()
+        assert preview["queue_ahead"] == 1
+        assert client.get(f"/api/jobs/{preview['job_id']}").json()["status"] == "queued"
+
+        gate.gate.set()
+        assert _wait_for_job(client, narrate["job_id"])["status"] == "done"
+        assert _wait_for_job(client, preview["job_id"])["status"] == "done"
+
+    def test_preview_voz_desconhecida_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        # O gate de consentimento do DOMÍNIO decide, não o select do browser.
+        _seed_voice(client, make_wav)
+        r = client.post("/api/preview", json={"voice": "nao-existe", "text": "Frase."})
+        assert r.status_code == 400
+
+    def test_preview_tom_invalido_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        r = client.post(
+            "/api/preview", json={"voice": "eu", "text": "Frase.", "tone": "rage"}
+        )
+        assert r.status_code == 400
+
+    def test_preview_velocidade_invalida_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        r = client.post(
+            "/api/preview", json={"voice": "eu", "text": "Frase.", "speed": 99.0}
+        )
+        assert r.status_code == 400
+
+    def test_preview_branco_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        r = client.post("/api/preview", json={"voice": "eu", "text": "   "})
+        assert r.status_code == 400
+
+    def test_preview_consumo_rate_limit(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        # Pré-escuta é uma síntese real sobre a voz do usuário, então paga o
+        # mesmo rate limit — não é um buraco no limite.
+        from voice_clone.security import VoiceRateLimiter
+
+        _seed_voice(client, make_wav)
+        web._state.limiter = VoiceRateLimiter(
+            max_events=1,
+            window_seconds=60.0,
+            state_path=web._state.store.root / ".ratelimit.json",
+        )
+
+        first = client.post("/api/preview", json={"voice": "eu", "text": "Oi."})
+        assert first.status_code == 200
+        _wait_for_job(client, first.json()["job_id"])
+
+        second = client.post("/api/preview", json={"voice": "eu", "text": "Oi."})
+        assert second.status_code == 429

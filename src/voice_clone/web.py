@@ -45,6 +45,7 @@ from voice_clone.export import TONE_PRESETS, export_narration
 from voice_clone.narration import (
     NarrationCancelledError,
     NarrationQueue,
+    preview_script,
     split_blocks,
 )
 from voice_clone.security import (
@@ -69,6 +70,11 @@ _OUT_ROOT = Path("out") / "web"
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # casa com o limite de validate_reference_audio
 _MIN_SPEED, _MAX_SPEED = 0.25, 4.0
+
+# Tamanho da pré-escuta. ~160 caracteres ≈ 20 s de fala (7,75 chars/s medidos no
+# motor real) — o suficiente para julgar tom e velocidade, curto o bastante para
+# não custar minutos de CPU a cada experimento.
+_PREVIEW_MAX_CHARS = 160
 
 
 def _make_synthesizer() -> Synthesizer:
@@ -218,9 +224,9 @@ class _AppState:
         self.max_workers = _max_workers_from_env()
         self.task_queue: Queue[_Task | None] = Queue()
 
-    def new_job(self) -> _Job:
+    def new_job(self, kind: Literal["narrate", "preview"] = "narrate") -> _Job:
         job_id = uuid.uuid4().hex[:12]
-        job = _Job(id=job_id, dir=_OUT_ROOT / job_id)
+        job = _Job(id=job_id, dir=_OUT_ROOT / job_id, kind=kind)
         with self.jobs_lock:
             self.jobs[job_id] = job
         return job
@@ -263,6 +269,8 @@ _HISTORY_LIMIT = 50
 
 def _write_job_meta(job: _Job) -> None:
     """Persiste o resumo do job. Best-effort: nunca derruba narração concluída."""
+    if job.kind != "narrate":
+        return  # pré-escuta é efêmera: poluiria o histórico a cada teste de tom
     meta = {
         "id": job.id,
         "kind": job.kind,
@@ -379,6 +387,13 @@ class NarrateIn(BaseModel):
     paragraph_pause: int = 0
     tone: str = "neutro"
     block_seconds: int = 0  # 0 = por parágrafo; 60/120 = ~1/2 minuto por bloco
+
+
+class PreviewIn(BaseModel):
+    voice: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    speed: float = 1.0
+    tone: str = "neutro"
 
 
 # ------------------------------------------------------------------ Rotas
@@ -644,6 +659,63 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
     # N narrações simultâneas disputariam a CPU e todas ficariam mais lentas.
     ahead = _state.enqueue(job, _work)
     return {"job_id": job.id, "queue_ahead": ahead}
+
+
+@app.post("/api/preview")
+def api_preview(payload: PreviewIn) -> dict[str, Any]:
+    """Pré-escuta curta da 1ª frase, com o tom e a velocidade escolhidos.
+
+    A síntese em CPU custa minutos, então experimentar 6 tons num roteiro longo
+    é inviável. Aqui narramos só o começo (~20 s) pelo MESMO pipeline real.
+
+    Aplica a MESMA validação da narração — consentimento no domínio, rate limit
+    persistente, tom e velocidade. Texto curto não é desculpa para contornar o
+    gate; só o trecho escolhido muda.
+    """
+    try:
+        text = validate_script(payload.text)
+        preview_text = preview_script(text, max_chars=_PREVIEW_MAX_CHARS)
+        if not preview_text:
+            raise ValidationError("o roteiro não tem texto para pré-escutar")
+        if not (_MIN_SPEED <= payload.speed <= _MAX_SPEED):
+            raise ValidationError(f"velocidade fora de [{_MIN_SPEED}, {_MAX_SPEED}]")
+        if payload.tone not in TONE_PRESETS:
+            raise ValidationError(
+                f"tom desconhecido: {payload.tone!r} — use um de {sorted(TONE_PRESETS)}"
+            )
+        # Mesmo gate de consentimento + rate limit da narração real.
+        profile = _state.store.require_consent(payload.voice)
+        _state.limiter.check_and_record(profile.name)
+    except RateLimitExceededError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except ConsentRequiredError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    job = _state.new_job(kind="preview")
+    job.voice, job.script, job.speed = payload.voice, preview_text, payload.speed
+    job.tone = payload.tone
+    job.total_blocks = 1  # um bloco só: é o trecho curto, não o roteiro
+
+    def _work() -> None:
+        _run_narrate(
+            job,
+            voice=payload.voice,
+            text=preview_text,
+            speed=payload.speed,
+            paragraph_pause=0,  # pré-escuta: nada de pausa entre parágrafos
+            tone=payload.tone,
+            block_seconds=0,
+        )
+
+    ahead = _state.enqueue(job, _work)
+    return {
+        "job_id": job.id,
+        "text": preview_text,
+        "chars": len(preview_text),
+        "queue_ahead": ahead,
+    }
 
 
 @app.get("/api/jobs/{job_id}")

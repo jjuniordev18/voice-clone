@@ -65,6 +65,8 @@ mypy voice_clone
 ```
 Projects/voice-clone/
 ├── SPEC.md                  # este documento
+├── .gitignore               # não versiona data/, out/, vendor/ (~219 MB), .venv/
+├── .github/workflows/ci.yml # CI: ruff + mypy + pytest (sintaxe validada; sem remoto ainda)
 ├── tasks/
 │   ├── plan.md              # plano técnico (Phase 2)
 │   └── todo.md              # lista de tarefas (Phase 3)
@@ -78,7 +80,7 @@ Projects/voice-clone/
 │   ├── narration.py         # módulo `narration`
 │   ├── export.py            # módulo `export`
 │   ├── cli.py               # módulo `cli`
-│   ├── web.py               # módulo `web`: FastAPI sobre o domínio (jobs + polling)
+│   ├── web.py               # módulo `web`: FastAPI sobre o domínio (pool + jobs)
 │   └── static/index.html    # interface web (HTML/CSS/JS sem build)
 ├── tests/
 │   ├── test_security.py
@@ -86,9 +88,10 @@ Projects/voice-clone/
 │   ├── test_narration.py
 │   ├── test_export.py
 │   └── test_web.py
+├── scripts/                 # validadores E2E (web/features/E2E) — versionados
 ├── data/vozes/              # perfis + áudios de referência (gitignored)
-├── scripts/                 # roteiros de entrada (gitignored)
-└── out/                     # áudio + srt gerados (gitignored)
+├── vendor/ffmpeg-shared/    # FFmpeg de terceiros (gitignored, ~219 MB)
+└── out/                     # áudio + srt + histórico gerados (gitignored)
 ```
 
 ## Code Style
@@ -193,6 +196,26 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
       5,31 chars/s); preserva decimais (`3.14`) e abreviações (`Dr.`)
 - [x] Validação E2E das features novas com o motor real
       (`scripts/features_validate.py`: saneamento + tom + corte por tempo)
+- [x] **Pré-escuta rápida** — narrar só a 1ª frase (~20 s, `preview_script`) com o
+      tom/velocidade escolhidos, antes de pagar o roteiro inteiro (minutos em CPU).
+      Mesmo pipeline, mesmo pool e MESMA validação (consentimento no domínio, rate
+      limit) — texto curto não é atalho. Fica fora do histórico (efêmera). Saneia a
+      pontuação ANTES de cortar em frases, para não divergir da narração
+      (`Olá... tudo bem?` vira `Olá, tudo bem?`, e não `Olá,`)
+- [x] **Pool de workers limitado** — cada requisição abria a sua própria thread, e
+      duas narrações simultâneas disputavam a CPU (XTTS usa todos os núcleos). Agora
+      há uma fila consumida por `VOICE_CLONE_MAX_WORKERS` (restrito a [1, 4],
+      padrão 1); `/api/narrate` devolve `queue_ahead`. Teste prova que o 2º job fica
+      `queued` enquanto o 1º segura o gate
+- [x] **Histórico persistente** — os jobs viviam só em memória, então reiniciar o
+      servidor fazia a UI esquecer narrações prontas. Cada narração concluída grava
+      `job.meta.json` e o lifespan recarrega no startup (`/api/history` + painel na
+      UI); metadado corrompido é ignorado (best-effort)
+- [x] **Versionamento + CI** — Git inicializado com `.gitignore` corrigido
+      (`scripts/` estava ignorado, embora guarde os validadores; `vendor/` de ~219 MB
+      não estava). Workflow `.github/workflows/ci.yml` com ruff, mypy e pytest +
+      gate de cobertura 85% (cobertura medida: 91%). *O workflow foi validado
+      sintaticamente, não executado — o repositório ainda não tem remoto.*
 
 ## Open Questions
 

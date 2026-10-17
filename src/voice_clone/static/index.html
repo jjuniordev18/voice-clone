@@ -120,6 +120,10 @@
   @keyframes in{from{opacity:0;transform:translateX(20px)}}
   .spin{width:14px;height:14px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite}
   @keyframes sp{to{transform:rotate(360deg)}}
+  .pv{display:flex;align-items:center;gap:11px;margin-top:18px;flex-wrap:wrap}
+  .pv-hint{font-size:11.5px;color:var(--mut);line-height:1.4}
+  .pv-out{margin-top:12px}
+  .pv-out audio{margin:0 0 8px}
   .hist-list{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto}
   .hrow{display:flex;align-items:center;gap:12px;background:#0c1430;border:1px solid var(--line);
     border-radius:11px;padding:11px 13px}
@@ -220,6 +224,15 @@
           <label>Pausa (parágrafo)</label>
           <div class="range"><input type="range" id="n-pause" min="0" max="2000" step="100" value="0" /><span class="val" id="n-pause-v">0 ms</span></div>
         </div>
+      </div>
+
+      <div class="pv">
+        <button class="btn ghost" id="n-preview" type="button">🔊 Pré-escuta</button>
+        <span class="pv-hint">ouve só a 1ª frase com o tom e a velocidade escolhidos — rápido para experimentar antes de narrar o roteiro todo</span>
+      </div>
+      <div class="pv-out" id="pv-out" style="display:none">
+        <audio id="pv-player" controls></audio>
+        <div class="files" id="pv-text"></div>
       </div>
 
       <button class="btn full" id="n-submit">Gerar narração</button>
@@ -386,6 +399,56 @@ $("n-submit").addEventListener("click", async ()=>{
     poll(d.job_id);
   }catch(err){ toast(err.message,"err"); btn.disabled=false; btn.textContent="Gerar narração"; }
 });
+
+// ------------------------------------------------------------ pré-escuta
+// A síntese em CPU custa minutos, então testar 6 tons num roteiro longo é
+// inviável. Pré-escuta narra só a 1ª frase (~20 s) pelo MESMO pipeline real,
+// pelo mesmo pool e com a MESMA validação de consentimento/rate limit.
+let previewTimer=null;
+const previewLabel="🔊 Pré-escuta";
+
+async function previewVoice(){
+  const voice=$("n-voice").value, text=$("n-text").value;
+  if(!voice){ toast("Selecione uma voz.","err"); return; }
+  if(!text.trim()){ toast("Escreva o roteiro.","err"); return; }
+
+  const btn=$("n-preview");
+  btn.disabled=true; btn.innerHTML='<span class="spin"></span> Gerando…';
+  $("pv-out").style.display="none";
+  try{
+    const r=await fetch("/api/preview",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({voice,text,speed:parseFloat(speed.value),tone:$("n-tone").value})});
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.detail||"falha na pré-escuta");
+    // Mostra EXATAMENTE o que vai ser falado (já saneado no servidor).
+    $("pv-text").textContent="“"+d.text+"”";
+    pollPreview(d.job_id);
+  }catch(err){ toast(err.message,"err"); btn.disabled=false; btn.textContent=previewLabel; }
+}
+
+function pollPreview(id){
+  clearInterval(previewTimer);
+  previewTimer=setInterval(async ()=>{
+    try{
+      const j=await (await fetch(`/api/jobs/${id}`)).json();
+      if(j.status==="done"){
+        clearInterval(previewTimer);
+        $("pv-player").src=`/api/files/${id}/mp3`;
+        $("pv-out").style.display="block";
+        btnPreviewReady();
+        $("pv-player").play().catch(()=>{});  // autoplay pode ser bloqueado: sem erro
+      } else if(j.status==="error"||j.status==="cancelled"){
+        clearInterval(previewTimer);
+        btnPreviewReady();
+        toast(j.error||"pré-escuta cancelada","err");
+      }
+    }catch(e){ clearInterval(previewTimer); btnPreviewReady(); }
+  },900);
+}
+
+function btnPreviewReady(){ $("n-preview").disabled=false; $("n-preview").textContent=previewLabel; }
+
+$("n-preview").addEventListener("click", previewVoice);
 
 // Controles de pausa/cancelar (granularidade entre blocos).
 $("c-pause").addEventListener("click", async ()=>{

@@ -30,6 +30,7 @@ __all__ = [
     "NarrationCancelledError",
     "NarrationControl",
     "NarrationQueue",
+    "preview_script",
     "sanitize_for_tts",
     "script_fingerprint",
     "split_blocks",
@@ -128,6 +129,37 @@ def split_blocks(
         if cleaned:
             result.append(cleaned)
     return result
+
+
+def preview_script(script: str, *, max_chars: int = 160) -> str:
+    """Extrai o trecho curto da pré-escuta de tom/velocidade.
+
+    A síntese em CPU custa ~0,5 s por caractere, então narrar o roteiro inteiro
+    só para ouvir o tom não é viável. Levamos a PRIMEIRA FRASE, cortada em
+    palavra inteira no limite de `max_chars` e saneada pelo MESMO caminho da
+    narração real — o que o usuário ouve é exatamente o que a narração
+    produziria neste trecho (inclusive a pontuação saneada).
+    """
+    normalized = script.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+
+    first_paragraph = re.split(r"\n\s*\n", normalized)[0].strip()
+    # Saneia ANTES de dividir em frases: com as reticências ainda no texto,
+    # "Olá... tudo bem?" seria cortado em "Olá,", enquanto a narração real (que
+    # saneia o parágrafo inteiro) falaria "Olá, tudo bem?". Saneado antes, as
+    # duas enxergam a mesma frase.
+    cleaned = sanitize_for_tts(first_paragraph)
+    sentences = _split_sentences(cleaned)
+    candidate = sentences[0] if sentences else cleaned
+
+    if len(candidate) > max(1, max_chars):
+        cut = candidate[: max(1, max_chars)]
+        # Corta em palavra inteira: um corte no meio deixa o resto "mudo" e soa
+        # truncado — ruim justamente numa pré-escuta que serve para julgar.
+        candidate = cut.rsplit(" ", 1)[0] if " " in cut else cut
+
+    return candidate
 
 
 def script_fingerprint(
