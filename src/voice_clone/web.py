@@ -28,10 +28,11 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Queue
 from typing import Any, Literal
 
 import uvicorn
@@ -83,6 +84,8 @@ class _Job:
 
     id: str
     dir: Path
+    # `preview` é pré-escuta curta: não entra no histórico nem nos downloads.
+    kind: Literal["narrate", "preview"] = "narrate"
     status: Literal["queued", "running", "paused", "done", "cancelled", "error"] = (
         "queued"
     )
@@ -164,8 +167,45 @@ class _JobControl:
             job.status = "running"
 
 
+# ------------------------------------------------------------------- Pool
+# Uma tarefa = job + trabalho a executar; `None` é o sentinela de parada.
+#
+# A síntese em CPU satura com poucas narrações simultâneas (cada XTTS usa todos
+# os núcleos), então as tarefas ficam numa fila consumida por um pool LIMITADO —
+# em vez de cada requisição abrir a sua própria thread.
+_Task = tuple[_Job, Callable[[], None]]
+
+_MAX_WORKERS_CAP = 4
+
+
+def _max_workers_from_env() -> int:
+    """Tamanho do pool, restrito a [1, 4] — CPU local não aguenta mais."""
+    try:
+        requested = int(os.environ.get("VOICE_CLONE_MAX_WORKERS", "1"))
+    except ValueError:
+        return 1
+    return max(1, min(requested, _MAX_WORKERS_CAP))
+
+
+def _worker_loop(task_queue: Queue[_Task | None]) -> None:
+    """Executa tarefas até receber o sentinela `None` (parada limpa)."""
+    while True:
+        task = task_queue.get()
+        try:
+            if task is None:
+                return
+            job, run = task
+            try:
+                run()
+            except Exception:  # pragma: no cover — _run_* já capturam o próprio erro
+                job.status = "error"
+                job.error = "falha inesperada no executor"
+        finally:
+            task_queue.task_done()
+
+
 class _AppState:
-    """Compartilhado entre threads: store, motor, limitador e jobs."""
+    """Compartilhado entre threads: store, motor, limitador, jobs e o pool."""
 
     def __init__(self) -> None:
         self.store = VoiceStore(root=_DEFAULT_DATA_DIR)
@@ -175,6 +215,8 @@ class _AppState:
         )
         self.jobs: dict[str, _Job] = {}
         self.jobs_lock = threading.Lock()
+        self.max_workers = _max_workers_from_env()
+        self.task_queue: Queue[_Task | None] = Queue()
 
     def new_job(self) -> _Job:
         job_id = uuid.uuid4().hex[:12]
@@ -187,24 +229,143 @@ class _AppState:
         with self.jobs_lock:
             return self.jobs.get(job_id)
 
+    def enqueue(self, job: _Job, run: Callable[[], None]) -> int:
+        """Enfileira trabalho no pool. Devolve quantos jobs estão na frente."""
+        self.task_queue.put((job, run))
+        with self.jobs_lock:
+            # Quem ocupa o pool (rodando/pausado) também está "na frente".
+            busy = sum(
+                1
+                for j in self.jobs.values()
+                if j.status in {"queued", "running", "paused"}
+            )
+        # `busy` inclui o próprio job (ainda com status "queued").
+        ahead = max(0, busy - 1)
+        job.message = "na fila" if ahead == 0 else f"na fila ({ahead} na frente)"
+        return ahead
+
+    def restore_job(self, job: _Job) -> None:
+        """Reinsere um job vindo do histórico em disco (sem sobrescrever)."""
+        with self.jobs_lock:
+            self.jobs.setdefault(job.id, job)
+
 
 _state = _AppState()
+
+
+# ---------------------------------------------------------------- Histórico
+# Os jobs vivem em memória; sem persistência, reiniciar o servidor faz a UI
+# "esquecer" narrações prontas (embora os WAVs continuem em disco). Gravamos um
+# resumo por job e o recarregamos no startup.
+_JOB_META_NAME = "job.meta.json"
+_HISTORY_LIMIT = 50
+
+
+def _write_job_meta(job: _Job) -> None:
+    """Persiste o resumo do job. Best-effort: nunca derruba narração concluída."""
+    meta = {
+        "id": job.id,
+        "kind": job.kind,
+        "voice": job.voice,
+        "script": job.script,
+        "speed": job.speed,
+        "paragraph_pause": job.paragraph_pause,
+        "tone": job.tone,
+        "block_seconds": job.block_seconds,
+        "total_blocks": job.total_blocks,
+        "completed_blocks": job.completed_blocks,
+        "started_at": job.started_at,
+        "finished_at": time.time(),
+        "duration_ms": (job.result or {}).get("duration_ms"),
+        "result": job.result,
+    }
+    try:
+        job.dir.mkdir(parents=True, exist_ok=True)
+        (job.dir / _JOB_META_NAME).write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass  # histórico é conveniência, não requisito de correção
+
+
+def _restore_history(state: _AppState) -> int:
+    """Recarrega do disco os jobs concluídos de execuções anteriores."""
+    if not _OUT_ROOT.is_dir():
+        return 0
+    restored = 0
+    for meta_path in _OUT_ROOT.glob(f"*/{_JOB_META_NAME}"):
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        job_id = str(meta.get("id") or meta_path.parent.name)
+        if state.get_job(job_id) is not None:
+            continue
+        if meta.get("kind", "narrate") != "narrate":
+            continue  # pré-escutas são efêmeras: não viram histórico
+        if not meta.get("result"):
+            continue  # só interessa o que terminou de verdade
+        try:
+            job = _Job(
+                id=job_id,
+                dir=meta_path.parent,
+                kind="narrate",
+                status="done",
+                total_blocks=int(meta.get("total_blocks", 0)),
+                completed_blocks=int(meta.get("completed_blocks", 0)),
+                started_at=float(meta.get("started_at", time.time())),
+                message="concluído (histórico)",
+                result=meta["result"],
+                voice=str(meta.get("voice", "")),
+                script=str(meta.get("script", "")),
+                speed=float(meta.get("speed", 1.0)),
+                paragraph_pause=int(meta.get("paragraph_pause", 0)),
+                tone=str(meta.get("tone", "neutro")),
+                block_seconds=int(meta.get("block_seconds", 0)),
+            )
+        except (TypeError, ValueError):
+            continue  # meta corrompido: ignora em vez de quebrar o startup
+        state.restore_job(job)
+        restored += 1
+    return restored
 
 
 # ----------------------------------------------------------------- Startup
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Bootstrap + pré-carga do modelo no startup (padrão lifespan do FastAPI)."""
+    """Bootstrap, histórico e pool no startup; parada limpa no shutdown."""
     # Bootstrap: licença CPML (já aceita) + FFmpeg compartilhado no PATH, para o
     # torchcodec (carga do modelo) e o pydub (mp3/atempo da exportação).
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
     _ensure_vendored_ffmpeg_on_path()
     _OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    _restore_history(_state)
+
+    # Pool limitado: 1 worker por padrão (CPU local satura com uma síntese).
+    workers = [
+        threading.Thread(
+            target=_worker_loop,
+            args=(_state.task_queue,),
+            daemon=True,
+            name=f"voice-clone-worker-{i}",
+        )
+        for i in range(_state.max_workers)
+    ]
+    for worker in workers:
+        worker.start()
+
     # Pré-carrega o modelo em thread de fundo: quando o usuário terminar de
     # digitar o roteiro, o motor já está pronto (evita ~40-75s na 1ª narração).
     if isinstance(_state.synthesizer, XTTSSynthesizer) and not _state.synthesizer.loaded:
         threading.Thread(target=_state.synthesizer.warmup, daemon=True).start()
     yield
+    # Shutdown: sinaliza cada worker e espera saírem (não vaza thread).
+    for _ in workers:
+        _state.task_queue.put(None)
+    for worker in workers:
+        worker.join(timeout=5.0)
 
 
 app = FastAPI(title="Voice Clone", version="0.1.0", lifespan=_lifespan)
@@ -355,6 +516,7 @@ def _run_narrate(
         }
         job.status = "done"
         job.message = "concluído"
+        _write_job_meta(job)  # persiste para o histórico sobreviver ao reinício
     except NarrationCancelledError as exc:
         job.status, job.message = "cancelled", str(exc)
     except ConsentRequiredError as exc:
@@ -420,6 +582,7 @@ def _run_regenerate_block(job: _Job, index: int) -> None:
         }
         job.status = "done"
         job.message = f"bloco {index + 1} re-narrado ✓"
+        _write_job_meta(job)  # atualiza o histórico com o bloco refeito
     except NarrationCancelledError as exc:
         job.status, job.message = "cancelled", str(exc)
     except (ConsentRequiredError, ValidationError) as exc:
@@ -465,21 +628,22 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
     job.speed, job.paragraph_pause = payload.speed, payload.paragraph_pause
     job.tone, job.block_seconds = payload.tone, payload.block_seconds
     job.total_blocks = len(split_blocks(text, target_seconds=payload.block_seconds))
-    worker = threading.Thread(
-        target=_run_narrate,
-        args=(job,),
-        kwargs={
-            "voice": payload.voice,
-            "text": text,
-            "speed": payload.speed,
-            "paragraph_pause": payload.paragraph_pause,
-            "tone": payload.tone,
-            "block_seconds": payload.block_seconds,
-        },
-        daemon=True,
-    )
-    worker.start()
-    return {"job_id": job.id}
+
+    def _work() -> None:
+        _run_narrate(
+            job,
+            voice=payload.voice,
+            text=text,
+            speed=payload.speed,
+            paragraph_pause=payload.paragraph_pause,
+            tone=payload.tone,
+            block_seconds=payload.block_seconds,
+        )
+
+    # Enfileira no POOL limitado — em vez de abrir uma thread por requisição,
+    # N narrações simultâneas disputariam a CPU e todas ficariam mais lentas.
+    ahead = _state.enqueue(job, _work)
+    return {"job_id": job.id, "queue_ahead": ahead}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -489,6 +653,7 @@ def api_job(job_id: str) -> dict[str, Any]:
         raise HTTPException(404, "job não encontrado")
     return {
         "id": job.id,
+        "kind": job.kind,
         "status": job.status,
         "total_blocks": job.total_blocks,
         "completed_blocks": job.completed_blocks,
@@ -501,6 +666,42 @@ def api_job(job_id: str) -> dict[str, Any]:
         "can_cancel": job.status in {"queued", "running", "paused"},
         "can_pause": job.status in {"queued", "running"},
         "can_resume": job.status == "paused",
+    }
+
+
+@app.get("/api/history")
+def api_history() -> dict[str, Any]:
+    """Narrações concluídas — inclusive as de execuções anteriores.
+
+    Os jobs são carregados do disco no startup (`_restore_history`), então o
+    histórico sobrevive a reiniciar o servidor. Pré-escutas ficam de fora.
+    """
+    with _state.jobs_lock:
+        jobs = [
+            j
+            for j in _state.jobs.values()
+            if j.kind == "narrate" and j.status == "done" and j.result
+        ]
+    jobs.sort(key=lambda j: j.started_at, reverse=True)
+
+    return {
+        "jobs": [
+            {
+                "id": j.id,
+                "voice": j.voice,
+                "excerpt": j.script.strip()[:120],
+                "tone": j.tone,
+                "block_seconds": j.block_seconds,
+                "block_count": (j.result or {}).get("block_count"),
+                "duration_ms": (j.result or {}).get("duration_ms"),
+                "started_at": j.started_at,
+                "wav": f"/api/files/{j.id}/wav",
+                "mp3": f"/api/files/{j.id}/mp3",
+                "srt": f"/api/files/{j.id}/srt",
+                "provenance": f"/api/files/{j.id}/provenance",
+            }
+            for j in jobs[:_HISTORY_LIMIT]
+        ]
     }
 
 
@@ -564,9 +765,11 @@ def api_regenerate_block(job_id: str, index: int) -> dict[str, Any]:
     job.completed_blocks = max(0, job.total_blocks - 1)  # 1 bloco a refazer
     job.cancel_event.clear()
     job.pause_event.clear()
-    threading.Thread(
-        target=_run_regenerate_block, args=(job, index), daemon=True
-    ).start()
+
+    def _redo() -> None:
+        _run_regenerate_block(job, index)
+
+    _state.enqueue(job, _redo)  # mesmo pool limitado da narração
     return {"job_id": job.id, "block": index}
 
 

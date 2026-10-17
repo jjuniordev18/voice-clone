@@ -120,6 +120,19 @@
   @keyframes in{from{opacity:0;transform:translateX(20px)}}
   .spin{width:14px;height:14px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite}
   @keyframes sp{to{transform:rotate(360deg)}}
+  .hist-list{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto}
+  .hrow{display:flex;align-items:center;gap:12px;background:#0c1430;border:1px solid var(--line);
+    border-radius:11px;padding:11px 13px}
+  .hrow .tx{flex:1;min-width:0}
+  .hrow .tx b{display:block;font-size:13px;font-weight:700;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .hrow .tx span{font-size:11.5px;color:var(--mut)}
+  .hrow .acts{display:flex;gap:7px;flex:none}
+  .hrow .acts a{font-size:12px}
+  .hrow .re{flex:none;font-size:11.5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);
+    background:#1a2450;color:var(--txt);cursor:pointer;font-weight:600;transition:.15s}
+  .hrow .re:hover{border-color:var(--acc);background:#6d8bff22}
+  .hrow .re:disabled{opacity:.5;cursor:not-allowed}
   footer{margin-top:34px;text-align:center;color:var(--mut);font-size:12px}
 </style>
 </head>
@@ -236,6 +249,14 @@
       </div>
     </section>
   </div>
+
+  <!-- ==================== HISTÓRICO ==================== -->
+  <section class="card" style="margin-top:22px">
+    <h2><span class="step">↺</span> Histórico</h2>
+    <p class="sub">Narrações concluídas — inclusive as de execuções anteriores. Ficam salvas em
+      <code>out/web/</code>, então reiniciar o servidor não apaga nada.</p>
+    <div class="hist-list" id="hist-list"><div class="empty">Carregando…</div></div>
+  </section>
 
   <footer>Voice Clone · local & offline · licença CPML não-comercial (uso pessoal)</footer>
 </div>
@@ -468,11 +489,55 @@ function showResult(id,j){
   $("ctrls").style.display="none";
   toast("Narração concluída! 🎉","ok");
   loadBlocks(id);
+  loadHistory();   // aparece no histórico sem precisar recarregar a página
+}
+
+// ------------------------------------------------------------ histórico
+async function loadHistory(){
+  const box=$("hist-list");
+  try{
+    const d=await (await fetch("/api/history")).json();
+    if(!d.jobs.length){
+      box.innerHTML='<div class="empty">Nenhuma narração ainda — gere a primeira acima.</div>';
+      return;
+    }
+    box.innerHTML="";
+    for(const h of d.jobs){
+      const meta=[h.voice, h.tone && h.tone!=="neutro" ? "tom "+h.tone : null,
+        h.block_count ? h.block_count+" bloco(s)" : null,
+        h.duration_ms ? Math.round(h.duration_ms/1000)+"s" : null,
+        new Date(h.started_at*1000).toLocaleString("pt-BR")].filter(Boolean).join(" · ");
+
+      const row=document.createElement("div"); row.className="hrow";
+      const tx=document.createElement("div"); tx.className="tx";
+      const b=document.createElement("b"); b.textContent=h.excerpt || "(roteiro vazio)";
+      const s=document.createElement("span"); s.textContent=meta;
+      tx.append(b,s);
+
+      const acts=document.createElement("div"); acts.className="acts";
+      const play=document.createElement("button"); play.className="re"; play.textContent="▶ Ouvir";
+      play.onclick=()=>{
+        // Toca a narração antiga e aponta os downloads/blocos para ela.
+        $("player").src=h.mp3;
+        $("dl-wav").href=h.wav; $("dl-mp3").href=h.mp3;
+        $("dl-srt").href=h.srt; $("dl-prov").href=h.provenance;
+        $("result").classList.add("on");
+        loadBlocks(h.id);   // blocos de jobs históricos ainda podem ser refeitos
+      };
+      const mp3=document.createElement("a"); mp3.className="dl"; mp3.href=h.mp3;
+      mp3.download=""; mp3.textContent="⬇ MP3";
+      const srt=document.createElement("a"); srt.className="dl"; srt.href=h.srt;
+      srt.download=""; srt.textContent="⬇ SRT";
+      acts.append(play,mp3,srt);
+
+      row.append(tx,acts); box.appendChild(row);
+    }
+  }catch(e){ box.innerHTML='<div class="empty">Erro ao carregar o histórico.</div>'; }
 }
 
 // ------------------------------------------------------------ init
 (async function init(){
-  await Promise.all([loadStatus(), loadVoices(), loadTones()]);
+  await Promise.all([loadStatus(), loadVoices(), loadTones(), loadHistory()]);
   fetch("/api/warmup",{method:"POST"}).catch(()=>{});
   setInterval(loadStatus, 4000);
 })();

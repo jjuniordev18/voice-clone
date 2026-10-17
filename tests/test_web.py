@@ -14,14 +14,15 @@ nunca tocar em `data/vozes` real.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydub import AudioSegment
 
 from voice_clone import web
-from voice_clone.synthesis import FakeSynthesizer
+from voice_clone.synthesis import FakeSynthesizer, Synthesizer
 from voice_clone.voice_profile import VoiceStore
 
 
@@ -228,9 +229,17 @@ class _GateSynth:
         self.gate = threading.Event()
         self.entered = threading.Event()
 
-    def synthesize(self, text, *, voice_name, reference_audios):
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_name: str,
+        reference_audios: Sequence[Path],
+    ) -> AudioSegment:
         self.entered.set()
-        self.gate.wait(timeout=5.0)
+        # Timeout generoso: libera sozinho se um teste falhar antes de setar o
+        # gate, para não deixar um worker travado contaminando o próximo teste.
+        self.gate.wait(timeout=10.0)
         return self._real.synthesize(
             text, voice_name=voice_name, reference_audios=reference_audios
         )
@@ -455,3 +464,121 @@ class TestRateLimitWeb:
 
         second = client.post("/api/narrate", json={"voice": "eu", "text": "Oi.", "speed": 1.0})
         assert second.status_code == 429
+
+
+class TestPoolLimitado:
+    """O pool deve impedir que narrações simultâneas disputem a CPU."""
+
+    @pytest.mark.parametrize(
+        ("raw", "esperado"),
+        [("1", 1), ("3", 3), ("8", 4), ("0", 1), ("abc", 1), ("", 1)],
+    )
+    def test_workers_restrito_a_faixa(
+        self, raw: str, esperado: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Fora de [1, 4] ou inválido cai num valor seguro (CPU local satura cedo).
+        monkeypatch.setenv("VOICE_CLONE_MAX_WORKERS", raw)
+        assert web._max_workers_from_env() == esperado
+
+    def test_primeiro_job_sem_fila(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post("/api/narrate", json={"voice": "eu", "text": "Olá."})
+        assert resp.json()["queue_ahead"] == 0
+        _wait_for_job(client, resp.json()["job_id"])
+
+    def test_narracoes_nao_rodam_em_paralelo(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        make_wav: Callable[..., Path],
+    ) -> None:
+        """Com 1 worker, o 2º job fica `queued` até o 1º liberar o gate."""
+        gate = _GateSynth(FakeSynthesizer())
+        assert isinstance(gate, Synthesizer)  # satisfaz o protocolo do motor
+        monkeypatch.setattr(web._state, "synthesizer", gate)
+        _seed_voice(client, make_wav)
+
+        first = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois."}
+        ).json()
+        # Espera o worker realmente pegar o job1 (senão a asserção é frouxa).
+        assert gate.entered.wait(timeout=5.0)
+
+        second = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Três.\n\nQuatro."}
+        ).json()
+        # Único worker está preso no gate -> há exatamente 1 job na frente.
+        assert second["queue_ahead"] == 1
+        status_2 = client.get(f"/api/jobs/{second['job_id']}").json()["status"]
+        assert status_2 == "queued"
+
+        gate.gate.set()
+        assert _wait_for_job(client, first["job_id"])["status"] == "done"
+        assert _wait_for_job(client, second["job_id"])["status"] == "done"
+
+
+class TestHistorico:
+    """Narrações concluídas devem sobreviver a reiniciar o servidor."""
+
+    def test_narrativa_concluida_entra_no_historico(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        job_id = client.post(
+            "/api/narrate",
+            json={"voice": "eu", "text": "Um.\n\nDois.", "tone": "calmo"},
+        ).json()["job_id"]
+        _wait_for_job(client, job_id)
+
+        entry = next(
+            (h for h in client.get("/api/history").json()["jobs"] if h["id"] == job_id),
+            None,
+        )
+        assert entry is not None, "job concluído deve aparecer no histórico"
+        assert entry["voice"] == "eu"
+        assert entry["tone"] == "calmo"
+        assert entry["block_count"] == 2
+        # Os artefatos continuam acessíveis a partir do histórico.
+        assert client.get(entry["mp3"]).status_code == 200
+
+    def test_historico_sobrevive_ao_restart(
+        self,
+        client: TestClient,
+        make_wav: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _seed_voice(client, make_wav)
+        job_id = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Olá mundo."}
+        ).json()["job_id"]
+        _wait_for_job(client, job_id)
+
+        # Simula o startup: state novo + restore (mesmo caminho do lifespan).
+        monkeypatch.setattr(web, "_state", web._AppState())
+        assert web._restore_history(web._state) >= 1
+
+        job = web._state.get_job(job_id)
+        assert job is not None
+        assert job.status == "done"
+        assert job.voice == "eu"
+        assert job.script == "Olá mundo."
+        assert job.result is not None
+        assert job.result["mp3"] == f"/api/files/{job_id}/mp3"
+
+    def test_meta_corrompido_ignorado(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Metade da persistência é best-effort: arquivo quebrado não pode
+        # derrubar o startup nem fabricar um job fantasma.
+        out_root = tmp_path / "out" / "web"
+        (out_root / "quebrado").mkdir(parents=True)
+        (out_root / "quebrado" / "job.meta.json").write_text("{nao é json", encoding="utf-8")
+
+        monkeypatch.setattr(web, "_OUT_ROOT", out_root)
+        monkeypatch.setattr(web, "_DEFAULT_DATA_DIR", tmp_path / "vozes")
+
+        fresh = web._AppState()
+        assert web._restore_history(fresh) == 0
+        assert fresh.get_job("quebrado") is None
