@@ -1,0 +1,15 @@
+# Normaliza fim de linha: texto em LF no repositório (consistente entre
+# Windows/Linux), binários nunca alterados.
+* text=auto eol=lf
+
+# Arquivos que precisam de CRLF no Windows para rodar direto.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binários: nunca converter.
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary
+*.wav binary
+*.mp3 binary

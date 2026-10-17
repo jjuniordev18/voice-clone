@@ -1,0 +1,664 @@
+"""Módulo web — interface local estilo SaaS sobre o domínio já testado.
+
+FastAPI + uma página HTML polida (servida de `static/index.html`). Reaproveita
+INTEIRO o domínio validado em vez de reimplementá-lo:
+
+- gate de consentimento no DOMÍNIO (`VoiceStore.require_consent`) — re-aplicado
+  aqui, não só escondido no form;
+- validação por magic-bytes (`validate_reference_audio`) no upload;
+- rate limit persistente (`VoiceRateLimiter`);
+- fila retomável (`NarrationQueue`) + exportação wav/mp3/SRT/proveniência;
+- motor real `XTTSSynthesizer` (ou `FakeSynthesizer` via `VOICE_CLONE_ENGINE=fake`
+  para testar a interface sem carregar o modelo).
+
+A síntese em CPU demora minutos, então roda numa thread de fundo. O browser
+PERIODICAMENTE consulta `/api/jobs/{id}` para acompanhar o progresso — nada de
+travar uma requisição HTTP por minutos.
+
+Segurança da fronteira: consentimento, rate limit e validação são re-executados
+no servidor. O que vem do browser é só intenção; o domínio decide.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import uvicorn
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, Field
+from pydub import AudioSegment
+
+from voice_clone.export import TONE_PRESETS, export_narration
+from voice_clone.narration import (
+    NarrationCancelledError,
+    NarrationQueue,
+    split_blocks,
+)
+from voice_clone.security import (
+    RateLimitExceededError,
+    ValidationError,
+    VoiceRateLimiter,
+    validate_reference_audio,
+    validate_script,
+)
+from voice_clone.synthesis import (
+    FakeSynthesizer,
+    Synthesizer,
+    XTTSSynthesizer,
+    _ensure_vendored_ffmpeg_on_path,
+)
+from voice_clone.voice_profile import ConsentRequiredError, VoiceStore
+
+__all__ = ["app", "main"]
+
+_DEFAULT_DATA_DIR = Path("data") / "vozes"
+_OUT_ROOT = Path("out") / "web"
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # casa com o limite de validate_reference_audio
+_MIN_SPEED, _MAX_SPEED = 0.25, 4.0
+
+
+def _make_synthesizer() -> Synthesizer:
+    """Motor selecionável por env — `fake` permite testar a UI sem ML."""
+    engine = os.environ.get("VOICE_CLONE_ENGINE", "xtts").strip().lower()
+    return FakeSynthesizer() if engine == "fake" else XTTSSynthesizer()
+
+
+# --------------------------------------------------------------------- Jobs
+@dataclass
+class _Job:
+    """Estado de uma narração em background (polling pelo browser)."""
+
+    id: str
+    dir: Path
+    status: Literal["queued", "running", "paused", "done", "cancelled", "error"] = (
+        "queued"
+    )
+    total_blocks: int = 0
+    completed_blocks: int = 0
+    started_at: float = field(default_factory=time.time)
+    message: str = "na fila"
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    # Parâmetros originais (guardados para permitir "refazer só um bloco").
+    voice: str = ""
+    script: str = ""
+    speed: float = 1.0
+    paragraph_pause: int = 0
+    tone: str = "neutro"
+    block_seconds: int = 0
+    # Controle cooperativo: cancelamento/pausa entre blocos.
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    pause_event: threading.Event = field(default_factory=threading.Event)
+    # Evita duas operações (narração + refazer-bloco) simultâneas no mesmo job.
+    busy_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def elapsed_seconds(self) -> float:
+        return round(time.time() - self.started_at, 1)
+
+
+class _ProgressSynth:
+    """Proxy que incrementa o progresso do job a cada bloco narrado.
+
+    Satisfaz o Protocol `Synthesizer` — o `NarrationQueue` não percebe a
+    contagem; ela acontece por efeito colateral controlado.
+    """
+
+    def __init__(self, inner: Synthesizer, job: _Job) -> None:
+        self._inner = inner
+        self._job = job
+
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_name: str,
+        reference_audios: Sequence[Path],
+    ) -> AudioSegment:
+        seg = self._inner.synthesize(
+            text, voice_name=voice_name, reference_audios=reference_audios
+        )
+        self._job.completed_blocks += 1
+        self._job.message = (
+            f"narrando bloco {self._job.completed_blocks}/{self._job.total_blocks}"
+        )
+        return seg
+
+
+class _JobControl:
+    """Implementa o Protocol `NarrationControl` para um job.
+
+    Chamado pelo domínio antes de narrar cada bloco: pausa (aguarda) ou cancela
+    (levanta `NarrationCancelledError`). A granularidade é entre blocos — não é
+    possível interromper uma chamada de síntese no meio.
+    """
+
+    def __init__(self, job: _Job) -> None:
+        self._job = job
+
+    def before_block(self, index: int) -> None:
+        job = self._job
+        if job.cancel_event.is_set():
+            raise NarrationCancelledError(f"cancelado antes do bloco {index}")
+        # Pausa cooperativa: aguarda até retomar ou cancelar.
+        while job.pause_event.is_set():
+            if job.cancel_event.is_set():
+                raise NarrationCancelledError(f"cancelado durante a pausa no bloco {index}")
+            job.status = "paused"
+            job.message = f"pausado antes do bloco {index + 1}/{job.total_blocks}"
+            time.sleep(0.2)
+        if job.status == "paused":
+            job.status = "running"
+
+
+class _AppState:
+    """Compartilhado entre threads: store, motor, limitador e jobs."""
+
+    def __init__(self) -> None:
+        self.store = VoiceStore(root=_DEFAULT_DATA_DIR)
+        self.synthesizer = _make_synthesizer()
+        self.limiter = VoiceRateLimiter(
+            max_events=30, window_seconds=60.0, state_path=self.store.root / ".ratelimit.json"
+        )
+        self.jobs: dict[str, _Job] = {}
+        self.jobs_lock = threading.Lock()
+
+    def new_job(self) -> _Job:
+        job_id = uuid.uuid4().hex[:12]
+        job = _Job(id=job_id, dir=_OUT_ROOT / job_id)
+        with self.jobs_lock:
+            self.jobs[job_id] = job
+        return job
+
+    def get_job(self, job_id: str) -> _Job | None:
+        with self.jobs_lock:
+            return self.jobs.get(job_id)
+
+
+_state = _AppState()
+
+
+# ----------------------------------------------------------------- Startup
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Bootstrap + pré-carga do modelo no startup (padrão lifespan do FastAPI)."""
+    # Bootstrap: licença CPML (já aceita) + FFmpeg compartilhado no PATH, para o
+    # torchcodec (carga do modelo) e o pydub (mp3/atempo da exportação).
+    os.environ.setdefault("COQUI_TOS_AGREED", "1")
+    _ensure_vendored_ffmpeg_on_path()
+    _OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    # Pré-carrega o modelo em thread de fundo: quando o usuário terminar de
+    # digitar o roteiro, o motor já está pronto (evita ~40-75s na 1ª narração).
+    if isinstance(_state.synthesizer, XTTSSynthesizer) and not _state.synthesizer.loaded:
+        threading.Thread(target=_state.synthesizer.warmup, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Voice Clone", version="0.1.0", lifespan=_lifespan)
+
+
+# ------------------------------------------------------------- Schemas API
+class NarrateIn(BaseModel):
+    voice: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    speed: float = 1.0
+    paragraph_pause: int = 0
+    tone: str = "neutro"
+    block_seconds: int = 0  # 0 = por parágrafo; 60/120 = ~1/2 minuto por bloco
+
+
+# ------------------------------------------------------------------ Rotas
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    html = _STATIC_DIR / "index.html"
+    if not html.is_file():
+        raise HTTPException(500, "index.html ausente")
+    return HTMLResponse(html.read_text(encoding="utf-8"))
+
+
+@app.get("/api/status")
+def api_status() -> dict[str, Any]:
+    engine = "fake" if isinstance(_state.synthesizer, FakeSynthesizer) else "xtts"
+    return {
+        "engine": engine,
+        "model_loaded": bool(getattr(_state.synthesizer, "loaded", True)),
+        "ffmpeg_ok": shutil.which("ffmpeg") is not None,
+        "voice_count": len(_state.store.list_voices()),
+    }
+
+
+@app.get("/api/voices")
+def api_list_voices() -> dict[str, Any]:
+    out = []
+    for p in _state.store.list_voices():
+        out.append(
+            {
+                "name": p.name,
+                "consent_scope": p.consent_scope,
+                "consent_timestamp": p.consent_timestamp,
+                "reference_count": len(p.reference_audios),
+            }
+        )
+    return {"voices": out}
+
+
+@app.post("/api/voices")
+async def api_add_voice(
+    name: str = Form(...),
+    consent: str = Form(...),
+    files: list[UploadFile] = File(...),
+) -> dict[str, Any]:
+    # Consentimento precisa vir explícito ("true"/"on"/"1") — nunca implícito.
+    if consent.strip().lower() not in {"true", "on", "1", "yes"}:
+        raise HTTPException(400, "consentimento obrigatório: marque a caixa para registrar a voz")
+    if not files:
+        raise HTTPException(400, "envie pelo menos um áudio de referência")
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="vc_upload_"))
+    saved: list[Path] = []
+    try:
+        for upload in files:
+            # Nome de arquivo saneado (só o basename) — validação é por magic-bytes.
+            raw_name = Path(upload.filename or "ref.wav").name
+            dest = tmpdir / raw_name
+            size = 0
+            with dest.open("wb") as fh:
+                while chunk := await upload.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > _MAX_UPLOAD_BYTES:
+                        raise HTTPException(400, f"{raw_name} excede o limite de 50MB")
+                    fh.write(chunk)
+            # Valida por CONTEÚDO (magic-bytes) na fronteira, antes do domínio.
+            validate_reference_audio(dest)
+            saved.append(dest)
+
+        profile = _state.store.add_voice(name=name, audios=saved, consent=True)
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    return {
+        "voice": {
+            "name": profile.name,
+            "consent_scope": profile.consent_scope,
+            "consent_timestamp": profile.consent_timestamp,
+            "reference_count": len(profile.reference_audios),
+        }
+    }
+
+
+def _run_narrate(
+    job: _Job,
+    *,
+    voice: str,
+    text: str,
+    speed: float,
+    paragraph_pause: int,
+    tone: str,
+    block_seconds: int,
+) -> None:
+    """Worker de fundo: narrá e exporta. Nunca deixa erro vazar pra thread."""
+    try:
+        job.status = "running"
+        loaded = bool(getattr(_state.synthesizer, "loaded", True))
+        job.message = "iniciando" if loaded else "carregando o motor"
+        # Gate de consentimento NO DOMÍNIO, dentro do worker (fonte de verdade).
+        profile = _state.store.require_consent(voice)
+        ref_paths = tuple(
+            _state.store.root / profile.name / fname for fname in profile.reference_audios
+        )
+
+        proxy = _ProgressSynth(_state.synthesizer, job)
+        queue = NarrationQueue(out_dir=job.dir / "blocks", synthesizer=proxy)
+        blocks = queue.narrate(
+            script=text,
+            voice_name=profile.name,
+            reference_audios=ref_paths,
+            split_target_seconds=block_seconds,
+            control=_JobControl(job),
+        )
+
+        if job.cancel_event.is_set():
+            raise NarrationCancelledError("cancelado antes da exportação")
+
+        job.message = "exportando wav/mp3/SRT/proveniência"
+        result = export_narration(
+            blocks,
+            job.dir / "narracao",
+            voice_name=profile.name,
+            speed=speed,
+            paragraph_pause_ms=paragraph_pause,
+            tone=tone,
+        )
+        job.result = {
+            "wav": f"/api/files/{job.id}/wav",
+            "mp3": f"/api/files/{job.id}/mp3",
+            "srt": f"/api/files/{job.id}/srt",
+            "provenance": f"/api/files/{job.id}/provenance",
+            "duration_ms": _read_prov_duration(result.provenance_path),
+            "block_count": len(blocks),
+            "tone": tone,
+        }
+        job.status = "done"
+        job.message = "concluído"
+    except NarrationCancelledError as exc:
+        job.status, job.message = "cancelled", str(exc)
+    except ConsentRequiredError as exc:
+        job.status, job.error = "error", str(exc)
+    except ValidationError as exc:
+        job.status, job.error = "error", str(exc)
+    except Exception as exc:  # pragma: no cover — defesa contra falha inesperada
+        job.status, job.error = "error", f"falha inesperada: {exc}"
+
+
+def _read_prov_duration(path: Path) -> int | None:
+    """Lê `duration_ms` do sidecar de proveniência (best-effort)."""
+    try:
+        return int(json.loads(path.read_text(encoding="utf-8")).get("duration_ms", 0))
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return None
+
+
+def _run_regenerate_block(job: _Job, index: int) -> None:
+    """Worker de fundo: re-narrá UM bloco (aproveitando os demais) e re-exporta.
+
+    `drop_block` invalida só o bloco pedido; o manifest reaproveita os demais,
+    então a síntese cara acontece apenas para o bloco refeito.
+    """
+    try:
+        job.status = "running"
+        job.message = f"re-narrando o bloco {index + 1}"
+        profile = _state.store.require_consent(job.voice)
+        ref_paths = tuple(
+            _state.store.root / profile.name / fname for fname in profile.reference_audios
+        )
+        proxy = _ProgressSynth(_state.synthesizer, job)
+        queue = NarrationQueue(out_dir=job.dir / "blocks", synthesizer=proxy)
+        # Invalida só este bloco; os demais são reaproveitados pelo manifest.
+        queue.drop_block(index)
+        blocks = queue.narrate(
+            script=job.script,
+            voice_name=profile.name,
+            reference_audios=ref_paths,
+            split_target_seconds=job.block_seconds,
+            control=_JobControl(job),
+        )
+        if job.cancel_event.is_set():
+            raise NarrationCancelledError("cancelado antes da exportação")
+
+        job.message = "exportando wav/mp3/SRT/proveniência"
+        result = export_narration(
+            blocks,
+            job.dir / "narracao",
+            voice_name=profile.name,
+            speed=job.speed,
+            paragraph_pause_ms=job.paragraph_pause,
+            tone=job.tone,
+        )
+        job.result = {
+            "wav": f"/api/files/{job.id}/wav",
+            "mp3": f"/api/files/{job.id}/mp3",
+            "srt": f"/api/files/{job.id}/srt",
+            "provenance": f"/api/files/{job.id}/provenance",
+            "duration_ms": _read_prov_duration(result.provenance_path),
+            "block_count": len(blocks),
+            "tone": job.tone,
+        }
+        job.status = "done"
+        job.message = f"bloco {index + 1} re-narrado ✓"
+    except NarrationCancelledError as exc:
+        job.status, job.message = "cancelled", str(exc)
+    except (ConsentRequiredError, ValidationError) as exc:
+        job.status, job.error = "error", str(exc)
+    except Exception as exc:  # pragma: no cover — defesa contra falha inesperada
+        job.status, job.error = "error", f"falha inesperada: {exc}"
+    finally:
+        job.busy_lock.release()
+
+
+@app.post("/api/narrate")
+def api_narrate(payload: NarrateIn) -> dict[str, Any]:
+    try:
+        # Validações de fronteira — falha rápida antes de enfileirar.
+        text = validate_script(payload.text)
+        if not (_MIN_SPEED <= payload.speed <= _MAX_SPEED):
+            raise ValidationError(f"velocidade fora de [{_MIN_SPEED}, {_MAX_SPEED}]")
+        if payload.paragraph_pause < 0:
+            raise ValidationError("pausa entre parágrafos não pode ser negativa")
+        if payload.tone not in TONE_PRESETS:
+            raise ValidationError(
+                f"tom desconhecido: {payload.tone!r} — use um de {sorted(TONE_PRESETS)}"
+            )
+        if payload.block_seconds < 0 or (
+            payload.block_seconds > 0 and payload.block_seconds < 10
+        ):
+            raise ValidationError(
+                "corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos"
+            )
+        # Gate de consentimento no DOMÍNIO (não confia no select do browser).
+        profile = _state.store.require_consent(payload.voice)
+        # Rate limit persistente por voz.
+        _state.limiter.check_and_record(profile.name)
+    except RateLimitExceededError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except ConsentRequiredError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    job = _state.new_job()
+    job.voice, job.script = payload.voice, text
+    job.speed, job.paragraph_pause = payload.speed, payload.paragraph_pause
+    job.tone, job.block_seconds = payload.tone, payload.block_seconds
+    job.total_blocks = len(split_blocks(text, target_seconds=payload.block_seconds))
+    worker = threading.Thread(
+        target=_run_narrate,
+        args=(job,),
+        kwargs={
+            "voice": payload.voice,
+            "text": text,
+            "speed": payload.speed,
+            "paragraph_pause": payload.paragraph_pause,
+            "tone": payload.tone,
+            "block_seconds": payload.block_seconds,
+        },
+        daemon=True,
+    )
+    worker.start()
+    return {"job_id": job.id}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_job(job_id: str) -> dict[str, Any]:
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    return {
+        "id": job.id,
+        "status": job.status,
+        "total_blocks": job.total_blocks,
+        "completed_blocks": job.completed_blocks,
+        "elapsed_seconds": job.elapsed_seconds,
+        "message": job.message,
+        "result": job.result,
+        "error": job.error,
+        "tone": job.tone,
+        "block_seconds": job.block_seconds,
+        "can_cancel": job.status in {"queued", "running", "paused"},
+        "can_pause": job.status in {"queued", "running"},
+        "can_resume": job.status == "paused",
+    }
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def api_job_cancel(job_id: str) -> dict[str, Any]:
+    """Pede cancelamento cooperativo (toma efeito entre blocos)."""
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    if job.status not in {"queued", "running", "paused"}:
+        raise HTTPException(409, f"job não está em execução (estado: {job.status})")
+    job.cancel_event.set()
+    # Desbloqueia um worker pausado para que ele perceba o cancelamento.
+    job.pause_event.clear()
+    job.message = "cancelando…"
+    return {"job_id": job.id, "status": job.status}
+
+
+@app.post("/api/jobs/{job_id}/pause")
+def api_job_pause(job_id: str) -> dict[str, Any]:
+    """Pausa a narração (toma efeito antes do próximo bloco)."""
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    if job.status not in {"queued", "running"}:
+        raise HTTPException(409, f"não é pausável (estado: {job.status})")
+    job.pause_event.set()
+    return {"job_id": job.id, "status": job.status}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def api_job_resume(job_id: str) -> dict[str, Any]:
+    """Retoma uma narração pausada."""
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    if job.status != "paused":
+        raise HTTPException(409, f"não está pausado (estado: {job.status})")
+    job.pause_event.clear()
+    return {"job_id": job.id, "status": job.status}
+
+
+@app.post("/api/jobs/{job_id}/blocks/{index}/regenerate")
+def api_regenerate_block(job_id: str, index: int) -> dict[str, Any]:
+    """Re-narrá SÓ o bloco `index` (aproveitando os demais) e re-exporta."""
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    if job.status not in {"done", "cancelled"}:
+        raise HTTPException(
+            409, f"só é permitido refazer um bloco com o job concluído (estado: {job.status})"
+        )
+    if index < 0 or index >= max(1, job.total_blocks):
+        raise HTTPException(404, f"bloco {index} inexistente (0..{job.total_blocks - 1})")
+    # Evita dois refazeres (ou refazer + narração) simultâneos no mesmo job.
+    if not job.busy_lock.acquire(blocking=False):
+        raise HTTPException(409, "outra operação em andamento neste job")
+
+    job.status, job.message = "running", f"re-narrando o bloco {index + 1}"
+    job.error = None
+    job.completed_blocks = max(0, job.total_blocks - 1)  # 1 bloco a refazer
+    job.cancel_event.clear()
+    job.pause_event.clear()
+    threading.Thread(
+        target=_run_regenerate_block, args=(job, index), daemon=True
+    ).start()
+    return {"job_id": job.id, "block": index}
+
+
+@app.get("/api/tones")
+def api_tones() -> dict[str, Any]:
+    """Lista os presets de tom disponíveis (para o select da UI)."""
+    return {
+        "tones": [
+            {
+                "key": p.key,
+                "label": p.label,
+                "description": p.description,
+                "pitch": p.pitch,
+                "speed": p.speed,
+            }
+            for p in TONE_PRESETS.values()
+        ]
+    }
+
+
+@app.get("/api/jobs/{job_id}/blocks")
+def api_job_blocks(job_id: str) -> dict[str, Any]:
+    """Lista os blocos prontos de um job (índice, texto, duração)."""
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+    queue = NarrationQueue(out_dir=job.dir / "blocks", synthesizer=_state.synthesizer)
+    entries = queue.load_manifest_blocks(
+        script=job.script, voice_name=job.voice, split_target_seconds=job.block_seconds
+    )
+    return {
+        "blocks": [
+            {
+                "index": e["index"],
+                "text": e["text"],
+                "duration_ms": e["duration_ms"],
+                "audio": f"/api/files/{job_id}/block?index={e['index']}",
+            }
+            for e in entries
+        ]
+    }
+
+
+@app.post("/api/warmup")
+def api_warmup() -> dict[str, Any]:
+    """Pré-carrega o modelo em background (UI pode chamar ao abrir)."""
+    if not isinstance(_state.synthesizer, XTTSSynthesizer):
+        return {"engine": "fake", "model_loaded": True}
+    if not _state.synthesizer.loaded:
+        threading.Thread(target=_state.synthesizer.warmup, daemon=True).start()
+    return {"engine": "xtts", "model_loaded": _state.synthesizer.loaded}
+
+
+_KIND_FILES = {
+    "wav": ("narracao.wav", "audio/wav"),
+    "mp3": ("narracao.mp3", "audio/mpeg"),
+    "srt": ("narracao.srt", "application/x-subrip"),
+    "provenance": ("narracao.provenance.json", "application/json"),
+}
+
+
+@app.get("/api/files/{job_id}/{kind}")
+def api_file(job_id: str, kind: str, index: int | None = None) -> FileResponse:
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "job não encontrado")
+
+    # Bloco individual: /api/files/{job_id}/block?index=N — só WAVs de bloco.
+    if kind == "block":
+        if index is None or index < 0 or index >= max(1, job.total_blocks):
+            raise HTTPException(404, "bloco inválido")
+        path = job.dir / "blocks" / f"block_{index:04d}.wav"
+        if not path.is_file():
+            raise HTTPException(404, "bloco ainda não gerado")
+        return FileResponse(path, media_type="audio/wav", filename=path.name)
+
+    # Allowlist de nomes — evita qualquer traversal; só serve artefatos conhecidos.
+    if kind not in _KIND_FILES:
+        raise HTTPException(404, "tipo de arquivo desconhecido")
+    filename, media_type = _KIND_FILES[kind]
+    path = job.dir / filename
+    if not path.is_file():
+        raise HTTPException(404, "arquivo ainda não gerado")
+    return FileResponse(path, media_type=media_type, filename=filename)
+
+
+def main() -> None:
+    """Ponto de entrada `voice-clone-web` — sobe o servidor em localhost."""
+    host = os.environ.get("VOICE_CLONE_HOST", "127.0.0.1")
+    port = int(os.environ.get("VOICE_CLONE_PORT", "8000"))
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

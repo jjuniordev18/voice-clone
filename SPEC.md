@@ -1,0 +1,203 @@
+# Spec: Voice Clone — narrador de roteiros com clonagem de voz local
+
+## Objective
+
+CLI local (Python) que clona **a voz do próprio usuário** a partir de áudios de
+referência fornecidos por ele e narra roteiros de texto, gerando áudio (wav/mp3)
+e legendas SRT sincronizadas.
+
+**Usuário:** dono da voz, narrando os próprios roteiros (caso legítimo do vídeo
+de referência: "clona minha voz e narra meus roteiros").
+
+**Sucesso:** rodar um comando que converta um arquivo `.txt`/`.md` em áudio
+narrado na voz registrada + `.srt`, com marca de proveniência, validando todas
+as entradas e registrando consentimento por voz.
+
+**Uso indevido fora de escopo por design:** o app só opera sobre vozes
+previamente registradas com consentimento explícito; não há caminho para clonar
+voz de terceiros sem esse registro.
+
+Além da CLI, há uma **interface web local** (`voice-clone-web`) — uma página com
+botões que roda no navegador em `localhost`, reutilizando o MESMO domínio já
+testado (gate de consentimento, validação por magic-bytes, rate limit,
+motor XTTS-v2, exportação wav/mp3/SRT/proveniência). A síntese em CPU demora
+minutos, então roda numa thread de fundo e o browser acompanha o progresso por
+polling. Uso pessoal/não-comercial (licença CPML do XTTS-v2).
+
+## Tech Stack
+
+- Python 3.12.10 (instalado via winget em
+  `C:\Users\Meu Computador\AppData\Local\Programs\Python\Python312\python.exe`)
+- **Motor de síntese:** XTTS-v2 (`TTS`, fork mantido `coqui-ai/TTS`) — escolhido
+  por suportar **pt-BR** e clonagem zero-shot, rodando em **CPU** (sem GPU)
+- `pydub` + ffmpeg 9.0.1 (já instalado) para conversão/edição de áudio
+- `zod`→ equivalente Python: **`pydantic`** para validação de input na fronteira
+- **Interface web:** `fastapi` + `uvicorn` (+ `python-multipart` p/ upload);
+  página única servida de `static/index.html` (HTML/CSS/JS sem build)
+- `pytest` para testes
+- **Sem dependência de rede em runtime** — modelos baixados uma vez, cacheados
+
+## Commands
+
+```bash
+# Ambiente (uma vez)
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e ".[dev]"          # CLI
+python -m pip install -e ".[dev,tts,web]"  # + motor real + interface web
+
+# Desenvolvimento
+voice-clone --help                 # CLI
+voice-clone voice add --name eu --audio ref/*.wav --consent
+voice-clone narrate --voice eu --script roteiro.md --out out/
+
+# Interface web local (abre http://127.0.0.1:8000 no navegador)
+voice-clone-web                     # ou: duplo clique em abrir-web.bat
+
+# Verificação
+pytest --cov=voice_clone --cov-report=term-missing
+ruff check . && ruff format --check .
+mypy voice_clone
+```
+
+## Project Structure
+
+```
+Projects/voice-clone/
+├── SPEC.md                  # este documento
+├── tasks/
+│   ├── plan.md              # plano técnico (Phase 2)
+│   └── todo.md              # lista de tarefas (Phase 3)
+├── pyproject.toml           # packaging + deps + config de lint/type
+├── abrir-web.bat            # launcher da interface web (duplo clique)
+├── abrir-web.ps1            # lógica do launcher (chamado pelo .bat)
+├── src/voice_clone/
+│   ├── security.py          # módulo `security`: validação, rate limit, consent gate
+│   ├── voice_profile.py     # módulo `voice-profile`
+│   ├── synthesis.py         # módulo `synthesis`
+│   ├── narration.py         # módulo `narration`
+│   ├── export.py            # módulo `export`
+│   ├── cli.py               # módulo `cli`
+│   ├── web.py               # módulo `web`: FastAPI sobre o domínio (jobs + polling)
+│   └── static/index.html    # interface web (HTML/CSS/JS sem build)
+├── tests/
+│   ├── test_security.py
+│   ├── test_voice_profile.py
+│   ├── test_narration.py
+│   ├── test_export.py
+│   └── test_web.py
+├── data/vozes/              # perfis + áudios de referência (gitignored)
+├── scripts/                 # roteiros de entrada (gitignored)
+└── out/                     # áudio + srt gerados (gitignored)
+```
+
+## Code Style
+
+```python
+def validate_reference_audio(path: Path, *, max_bytes: int = 50 * 1024 * 1024) -> ReferenceAudio:
+    """Valida áudio de referência na fronteira. Levanta ValidationError, nunca retorna None."""
+    resolved = path.resolve()
+    if not resolved.is_file():
+        raise ValidationError(f"arquivo não encontrado: {resolved.name}")
+    if resolved.stat().st_size > max_bytes:
+        raise ValidationError(f"áudio excede {max_bytes // (1024*1024)}MB")
+    ...
+```
+
+- Tipagem completa (`from __future__ import annotations`), sem `Any` em APIs públicas
+- Erros de domínio: exceção `ValidationError` tipada, nunca `print` de erro
+- Todo input de arquivo/usuário passa por função `validate_*` no módulo `security`
+- Nomes: `snake_case` funções/variáveis, `PascalCase` tipos, constantes `UPPER_SNAKE`
+
+## Testing Strategy
+
+- **pytest**, testes em `tests/`, espelhando módulos
+- **Nível unitário:** validação de input, gating de consentimento, parsing SRT,
+  fila de narração (retomada), limites de rate — **sem** carregar o modelo
+- **Nível integração (opt-in):** `@pytest.mark.heavy` gera áudio real com modelo;
+  roda só quando `RUN_HEAVY=1` (CPU lenta — não bloqueia o loop TDD)
+- Cobertura alvo: **≥80%** nos módulos `security`, `voice_profile`, `narration`
+- Modelo de síntese isolado atrás de protocolo `Synthesizer` para mock
+
+## Boundaries
+
+- **Always:** validar todo input na fronteira; registrar consentimento por voz
+  antes de sintetizar; marcar proveniência no áudio de saída; rodar testes antes
+  de commit; auditoria de dependências antes de release
+- **Ask first:** adicionar dependência; trocar motor de síntese; schema de dados
+  persistido; expor qualquer interface de rede
+- **Never:** commitar segredos (nenhum esperado); clonar voz sem consentimento
+  registrado; logar conteúdo de áudio/roteiro em telemetria; executar input de
+  caminho sem resolver/validar
+
+## Security (da skill `security-and-hardening`)
+
+**Threat model — trust boundaries:**
+1. **Áudio de referência** (arquivo do usuário) → validação de tipo/tamanho/
+   duração magic-bytes, nunca confiar na extensão
+2. **Roteiro de texto** (arquivo do usuário) → limitar tamanho, tratar como
+   dado, não como template/eval
+3. **Caminhos de saída** → resolver, impedir traversal, criar dirs com
+   permissão restrita
+4. **Consentimento** → dado persistido com timestamp + escopo; gate obrigatório
+   no caminho de síntese (não só na UI)
+
+**Abuse cases primeiro:** "e se eu apontar para `/etc`", "e se o roteiro tiver
+10GB", "e se eu clonar a voz de alguém sem consentimento", "e se o nome de voz
+contiver path traversal". Cada um vira teste.
+
+**Controles:**
+- Rate limit por voz (nº de sínteses/min) → falha fechada
+- Validação com `pydantic` em toda fronteira
+- Áudio de saída com **marca de proveniência** (chunk INFO/ffmetadata) indicando
+  "sintético + voz de origem + timestamp"
+- Dados de consentimento: reter só o necessário, com data de expiração
+
+## Success Criteria
+
+Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
+
+- [x] `voice-clone voice add` registra voz só com consentimento confirmado
+- [x] `voice-clone narrate` falha com erro claro se voz não registrada/sem consentimento
+- [x] Roteiro `.md` → `.wav` + `.mp3` + `.srt` sincronizado, em pt-BR — validado
+      com o motor real `coqui-tts`/XTTS-v2 sobre voz clonada de amostra real
+      (CLI `voice add` → `narrate --engine xtts`, exit 0; wav 12s de fala pt-BR,
+      SRT de 2 blocos sincronizado, sidecar de proveniência `synthetic: true`)
+- [x] Áudio de entrada inválido (tipo/tamanho/traversal) é rejeitado com `ValidationError`
+- [x] Síntese bloqueada para voz sem consentimento (testada)
+- [x] Rate limit por voz ativo e testado — persistente em disco (`state_path`),
+      ligado ao `narrate` com `--rate-limit`
+- [x] `pytest` verde, cobertura ≥80% nos módulos de segurança/perfil/narração
+      (security 91% · voice_profile 98% · narration 98% · total 92%)
+- [x] Marca de proveniência presente no arquivo gerado (sidecar + tags ID3)
+- [x] Retomada de fila: roteiros já prontos não são reprocessados
+- [x] Interface web local (`voice-clone-web`) narra pela voz registrada —
+      validada de ponta a ponta com o motor real `XTTS-v2` via HTTP
+      (`scripts/web_validate.py`: `voice add` → `narrate` → 4 artefatos servidos,
+      proveniência `synthetic: true`; consentimento/rate limit re-aplicados no
+      servidor). Cobertura da camada web 89% (15 testes)
+- [x] **Tom/estilo da voz** — presets (neutro, dramático, profissional,
+      brincadeira, calmo, misterioso) aplicados via `rubberband` (pitch) +
+      `atempo` (velocidade) numa única passada de FFmpeg; registrados na
+      proveniência (`tone`, `tone_pitch`, `effective_speed`). XTTS-v2 não aceita
+      emoção nativa, então o estilo é aproximado por prosódia
+- [x] **Cancelar e pausar** a geração — controle cooperativo entre blocos
+      (`NarrationControl`/`NarrationCancelledError` no domínio; endpoints
+      `/api/jobs/{id}/cancel|pause|resume` na web). Testado de forma
+      determinística com um sintetizador gated (sem corrida de timing)
+- [x] **Blocos por duração (1/2 min) + refazer só um bloco** — corte por tempo
+      usando taxa medida no motor real (7,75 chars/s); `drop_block` invalida um
+      bloco e o manifest reaproveita os demais (só o bloco pedido é re-narrado)
+- [x] **Bug dos pontos corrigido** — `sanitize_for_tts` remove reticências/pontos
+      soltos que o XTTS vocalizava (medido: `...` derrubava a fala de 7,75 p/
+      5,31 chars/s); preserva decimais (`3.14`) e abreviações (`Dr.`)
+- [x] Validação E2E das features novas com o motor real
+      (`scripts/features_validate.py`: saneamento + tom + corte por tempo)
+
+## Open Questions
+
+1. **Modelo em CPU:** XTTS-v2 gera em tempo real (~1-3x) mas é pesado. Aceitável
+   para uso assíncrono em lote? (Alternativa mais leve: refazer para um TTS não
+   clonador de pt-BR — perderia a clonagem.)
+2. **Volume esperado:** narração por lote de roteiros longos em CPU pode levar
+   dezenas de minutos. Confirma uso em background/fila?

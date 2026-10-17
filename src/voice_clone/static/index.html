@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Voice Clone — narre roteiros na sua voz</title>
+<style>
+  :root{
+    --bg:#0b1020; --bg2:#0f1730; --card:#131c36; --card2:#182346;
+    --line:#263258; --txt:#e8ecf8; --mut:#93a0c4;
+    --acc:#6d8bff; --acc2:#9a6dff; --ok:#3ddc97; --err:#ff6b6b; --warn:#ffc857;
+    --shadow:0 10px 40px rgba(0,0,0,.35);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    color:var(--txt); background:
+      radial-gradient(1200px 600px at 80% -10%, #23306a55, transparent),
+      radial-gradient(1000px 500px at -10% 0%, #4a2d7a44, transparent),
+      linear-gradient(180deg,var(--bg),var(--bg2));
+    min-height:100vh; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 22px 80px}
+  header.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:28px}
+  .brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:20px;letter-spacing:.2px}
+  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--acc),var(--acc2));
+    display:grid;place-items:center;box-shadow:var(--shadow);flex:none}
+  .logo svg{width:20px;height:20px}
+  .pill{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--mut);
+    background:var(--card);border:1px solid var(--line);padding:7px 12px;border-radius:999px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex:none}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px #3ddc9722}
+  .dot.load{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}
+  .dot.err{background:var(--err)}
+  @keyframes pulse{50%{opacity:.35}}
+  .hero{margin:6px 0 30px}
+  .hero h1{font-size:30px;margin:0 0 8px;line-height:1.2}
+  .hero p{color:var(--mut);margin:0;font-size:15px;max-width:640px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  @media(max-width:860px){.grid{grid-template-columns:1fr}}
+  .card{background:linear-gradient(180deg,var(--card),var(--card2));border:1px solid var(--line);
+    border-radius:18px;padding:22px;box-shadow:var(--shadow)}
+  .card h2{font-size:16px;margin:0 0 4px;display:flex;align-items:center;gap:9px}
+  .card .sub{color:var(--mut);font-size:13px;margin:0 0 18px}
+  .step{width:22px;height:22px;border-radius:7px;background:#6d8bff22;color:var(--acc);
+    display:grid;place-items:center;font-size:12px;font-weight:800;flex:none}
+  label{display:block;font-size:12.5px;color:var(--mut);margin:14px 0 6px;font-weight:600}
+  input[type=text],textarea,select{
+    width:100%;background:#0c1430;border:1px solid var(--line);color:var(--txt);
+    padding:11px 13px;border-radius:11px;font-size:14px;outline:none;transition:border .15s,box-shadow .15s;font-family:inherit}
+  input[type=text]:focus,textarea:focus,select:focus{border-color:var(--acc);box-shadow:0 0 0 3px #6d8bff22}
+  textarea{min-height:120px;resize:vertical;line-height:1.5}
+  select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2393a0c4' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 13px center;padding-right:34px}
+  .drop{border:1.5px dashed var(--line);border-radius:13px;padding:22px;text-align:center;color:var(--mut);
+    cursor:pointer;transition:.15s;background:#0c143088}
+  .drop:hover,.drop.over{border-color:var(--acc);color:var(--txt);background:#6d8bff11}
+  .drop b{color:var(--txt)}
+  .files{margin-top:10px;font-size:12.5px;color:var(--mut)}
+  .consent{display:flex;gap:10px;align-items:flex-start;margin-top:16px;background:#0c1430;
+    border:1px solid var(--line);padding:12px;border-radius:11px}
+  .consent input{margin-top:2px;width:16px;height:16px;accent-color:var(--acc);flex:none}
+  .consent span{font-size:12.5px;color:var(--mut);line-height:1.45}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;
+    font-weight:700;font-size:14px;padding:12px 18px;border-radius:11px;color:#fff;font-family:inherit;
+    background:linear-gradient(135deg,var(--acc),var(--acc2));transition:transform .1s,filter .15s;box-shadow:var(--shadow)}
+  .btn:hover{filter:brightness(1.08)} .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.5;cursor:not-allowed;filter:grayscale(.4)}
+  .btn.ghost{background:#1a2450;border:1px solid var(--line)}
+  .btn.full{width:100%;margin-top:18px}
+  .range{display:flex;align-items:center;gap:12px}
+  .range input[type=range]{flex:1;accent-color:var(--acc)}
+  .range .val{font-size:13px;color:var(--txt);min-width:52px;text-align:right;font-variant-numeric:tabular-nums}
+  .voices{margin-top:14px;display:flex;flex-direction:column;gap:8px;max-height:230px;overflow:auto}
+  .vrow{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#0c1430;
+    border:1px solid var(--line);border-radius:11px;padding:11px 13px}
+  .vrow .nm{font-weight:700;font-size:13.5px}
+  .vrow .mt{font-size:11.5px;color:var(--mut)}
+  .tag{font-size:10.5px;color:var(--ok);background:#3ddc9718;border:1px solid #3ddc9733;padding:3px 8px;border-radius:999px;white-space:nowrap}
+  .empty{color:var(--mut);font-size:13px;text-align:center;padding:16px;border:1px dashed var(--line);border-radius:11px}
+  .prog{margin-top:16px;display:none}
+  .prog.on{display:block}
+  .bar{height:9px;background:#0c1430;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));
+    transition:width .4s ease;border-radius:999px}
+  .bar.indet>i{width:40%;animation:slide 1.3s ease-in-out infinite}
+  @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
+  .prog .lbl{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mut);margin-top:8px}
+  .result{margin-top:18px;display:none}
+  .result.on{display:block}
+  audio{width:100%;margin:6px 0 14px;filter:invert(.92) hue-rotate(180deg)}
+  .dls{display:flex;flex-wrap:wrap;gap:9px}
+  .dl{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--txt);
+    background:#0c1430;border:1px solid var(--line);padding:8px 13px;border-radius:9px;text-decoration:none;transition:.15s}
+  .dl:hover{border-color:var(--acc);background:#6d8bff11}
+  .note{margin-top:14px;font-size:11.5px;color:var(--mut);background:#0c1430;border:1px solid var(--line);
+    border-radius:9px;padding:10px 12px;line-height:1.5}
+  .note b{color:var(--warn)}
+  .ctrls{display:flex;gap:9px;margin-top:12px}
+  .ctrls .btn{flex:1;padding:10px 14px;font-size:13px}
+  .btn.warn{background:linear-gradient(135deg,#ff8f6b,#ff6b6b)}
+  .btn.pause{background:linear-gradient(135deg,#ffc857,#ffab3d);color:#241a00}
+  .blk-list{margin-top:14px;display:flex;flex-direction:column;gap:7px;max-height:280px;overflow:auto}
+  .blk{display:flex;align-items:center;gap:10px;background:#0c1430;border:1px solid var(--line);
+    border-radius:10px;padding:9px 12px;font-size:12.5px}
+  .blk .idx{font-weight:800;color:var(--acc);flex:none;width:26px}
+  .blk .tx{flex:1;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .blk .du{color:var(--txt);font-variant-numeric:tabular-nums;flex:none}
+  .blk .re{flex:none;font-size:11.5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);
+    background:#1a2450;color:var(--txt);cursor:pointer;font-weight:600;transition:.15s}
+  .blk .re:hover{border-color:var(--acc);background:#6d8bff22}
+  .blk .re:disabled{opacity:.5;cursor:not-allowed}
+  .blk .pl{flex:none;text-decoration:none;color:var(--txt);font-size:14px}
+  #toasts{position:fixed;bottom:22px;right:22px;display:flex;flex-direction:column;gap:10px;z-index:50}
+  .toast{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);color:var(--txt);
+    padding:13px 16px;border-radius:11px;box-shadow:var(--shadow);font-size:13.5px;max-width:360px;
+    animation:in .25s ease;word-break:break-word}
+  .toast.err{border-left-color:var(--err)} .toast.ok{border-left-color:var(--ok)}
+  @keyframes in{from{opacity:0;transform:translateX(20px)}}
+  .spin{width:14px;height:14px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  footer{margin-top:34px;text-align:center;color:var(--mut);font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span class="logo">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">
+          <path d="M12 3v18M8 7v10M16 7v10M4 10v4M20 10v4"/>
+        </svg>
+      </span>
+      Voice Clone
+    </div>
+    <span class="pill"><span class="dot" id="eng-dot"></span><span id="eng-txt">verificando motor…</span></span>
+  </header>
+
+  <section class="hero">
+    <h1>Narre roteiros na sua própria voz</h1>
+    <p>Clonagem local e offline (XTTS-v2, pt-BR). Registre uma voz com consentimento, escreva o roteiro e ouça o resultado. Tudo roda no seu PC — nada sai daqui.</p>
+  </section>
+
+  <div class="grid">
+    <!-- ==================== COLUNA 1: VOZ ==================== -->
+    <section class="card">
+      <h2><span class="step">1</span> Sua voz</h2>
+      <p class="sub">Envie uma amostra de 15–30s de fala clara na voz que deseja clonar.</p>
+
+      <form id="voice-form">
+        <label>Nome da voz</label>
+        <input type="text" id="v-name" placeholder="ex.: minha-voz" required />
+
+        <label>Áudio de referência</label>
+        <div class="drop" id="drop">
+          <b>Clique ou arraste</b> um arquivo de áudio aqui<br/>
+          <span style="font-size:12px">WAV · MP3 · FLAC · OGG · OPUS (WhatsApp) · M4A — máx. 50MB</span>
+          <input type="file" id="v-file" accept="audio/*,.opus,.oga,.ogg,.mp3,.wav,.flac,.m4a,.mp4" hidden />
+        </div>
+        <div class="files" id="v-file-name">Nenhum arquivo selecionado</div>
+
+        <div class="consent">
+          <input type="checkbox" id="v-consent" />
+          <span>Confirmo que <b>tenho permissão</b> para usar esta voz (ela é minha, ou obtive autorização). O app se recusa a operar sem esse consentimento.</span>
+        </div>
+
+        <button class="btn full" id="v-submit" type="submit">Registrar voz</button>
+      </form>
+
+      <label style="margin-top:22px">Vozes registradas</label>
+      <div class="voices" id="voices"><div class="empty">Carregando…</div></div>
+    </section>
+
+    <!-- ==================== COLUNA 2: NARRAÇÃO ==================== -->
+    <section class="card">
+      <h2><span class="step">2</span> Narração</h2>
+      <p class="sub">Escolha a voz, cole o roteiro e gere o áudio com legenda e proveniência.</p>
+
+      <label>Voz</label>
+      <select id="n-voice"><option value="">— selecione —</option></select>
+
+      <label>Roteiro <span style="color:var(--mut);font-weight:400">(parágrafos separados por linha em branco)</span></label>
+      <textarea id="n-text" placeholder="Olá! Esta é uma narração na minha voz…&#10;&#10;Cada parágrafo vira um bloco de áudio."></textarea>
+
+      <div style="display:flex;gap:18px">
+        <div style="flex:1">
+          <label>Tom</label>
+          <select id="n-tone"></select>
+        </div>
+        <div style="flex:1">
+          <label>Blocos</label>
+          <select id="n-blocks">
+            <option value="0">Por parágrafo</option>
+            <option value="60">~1 minuto</option>
+            <option value="120">~2 minutos</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:18px">
+        <div style="flex:1">
+          <label>Velocidade</label>
+          <div class="range"><input type="range" id="n-speed" min="0.25" max="4" step="0.05" value="1" /><span class="val" id="n-speed-v">1.00×</span></div>
+        </div>
+        <div style="flex:1">
+          <label>Pausa (parágrafo)</label>
+          <div class="range"><input type="range" id="n-pause" min="0" max="2000" step="100" value="0" /><span class="val" id="n-pause-v">0 ms</span></div>
+        </div>
+      </div>
+
+      <button class="btn full" id="n-submit">Gerar narração</button>
+
+      <div class="prog" id="prog">
+        <div class="bar" id="bar"><i></i></div>
+        <div class="lbl"><span id="prog-msg">na fila…</span><span id="prog-elapsed">0s</span></div>
+        <div class="ctrls" id="ctrls" style="display:none">
+          <button class="btn pause" id="c-pause">⏸ Pausar</button>
+          <button class="btn warn" id="c-cancel">⏹ Cancelar</button>
+        </div>
+      </div>
+
+      <div class="result" id="result">
+        <audio id="player" controls></audio>
+        <div class="dls">
+          <a class="dl" id="dl-wav" download>⬇ WAV</a>
+          <a class="dl" id="dl-mp3" download>⬇ MP3</a>
+          <a class="dl" id="dl-srt" download>⬇ Legenda SRT</a>
+          <a class="dl" id="dl-prov" download>⬇ Proveniência</a>
+        </div>
+        <div id="blocks-wrap" style="display:none">
+          <label style="margin-top:16px">Blocos — ouça cada um e refaça só o que precisar</label>
+          <div class="blk-list" id="blk-list"></div>
+        </div>
+        <div class="note">⚠️ Áudio <b>sintético</b> — gerado por clonagem de voz, não é gravação real. A marca de proveniência acompanha cada arquivo.</div>
+      </div>
+    </section>
+  </div>
+
+  <footer>Voice Clone · local & offline · licença CPML não-comercial (uso pessoal)</footer>
+</div>
+
+<div id="toasts"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let chosenFile = null;
+let pollTimer = null;
+
+// ------------------------------------------------------------ toast
+function toast(msg, type="info"){
+  const t = document.createElement("div");
+  t.className = "toast " + type;
+  t.textContent = msg;
+  $("toasts").appendChild(t);
+  setTimeout(()=>{ t.style.opacity="0"; t.style.transition="opacity .4s"; setTimeout(()=>t.remove(),400); }, 4200);
+}
+
+// ------------------------------------------------------------ status
+async function loadStatus(){
+  try{
+    const s = await (await fetch("/api/status")).json();
+    const dot=$("eng-dot"), txt=$("eng-txt");
+    if(s.model_loaded){ dot.className="dot ok"; txt.textContent = s.engine==="fake"?"motor: demo":"motor XTTS-v2 pronto"; }
+    else { dot.className="dot load"; txt.textContent="carregando o motor…"; }
+  }catch(e){ $("eng-dot").className="dot err"; $("eng-txt").textContent="servidor indisponível"; }
+}
+
+// ------------------------------------------------------------ vozes
+async function loadVoices(){
+  try{
+    const d = await (await fetch("/api/voices")).json();
+    const box=$("voices"), sel=$("n-voice");
+    box.innerHTML=""; 
+    const keep = sel.value;
+    sel.innerHTML = '<option value="">— selecione —</option>';
+    if(d.voices.length===0){
+      box.innerHTML = '<div class="empty">Nenhuma voz registrada ainda.</div>';
+    } else {
+      for(const v of d.voices){
+        const row=document.createElement("div"); row.className="vrow";
+        const dt=new Date(v.consent_timestamp);
+        row.innerHTML = `<div><div class="nm"></div><div class="mt">${v.reference_count} amostra(s) · ${dt.toLocaleDateString("pt-BR")}</div></div><span class="tag">✓ consentido</span>`;
+        row.querySelector(".nm").textContent = v.name;
+        box.appendChild(row);
+        const o=document.createElement("option"); o.value=v.name; o.textContent=v.name; sel.appendChild(o);
+      }
+    }
+    if(keep && [...sel.options].some(o=>o.value===keep)) sel.value=keep;
+    $("eng-txt") && null;
+  }catch(e){ $("voices").innerHTML='<div class="empty">Erro ao carregar vozes.</div>'; }
+}
+
+// ------------------------------------------------------------ upload
+const drop=$("drop"), fileInput=$("v-file");
+drop.addEventListener("click",()=>fileInput.click());
+drop.addEventListener("dragover",e=>{e.preventDefault();drop.classList.add("over")});
+drop.addEventListener("dragleave",()=>drop.classList.remove("over"));
+drop.addEventListener("drop",e=>{e.preventDefault();drop.classList.remove("over");
+  if(e.dataTransfer.files.length){ fileInput.files=e.dataTransfer.files; showFile(); }});
+fileInput.addEventListener("change",showFile);
+function showFile(){
+  chosenFile = fileInput.files[0] || null;
+  $("v-file-name").textContent = chosenFile ? `${chosenFile.name} · ${(chosenFile.size/1048576).toFixed(1)} MB` : "Nenhum arquivo selecionado";
+}
+
+$("voice-form").addEventListener("submit", async e=>{
+  e.preventDefault();
+  const name=$("v-name").value.trim();
+  const consent=$("v-consent").checked;
+  if(!chosenFile){ toast("Selecione um áudio de referência.","err"); return; }
+  if(!consent){ toast("É preciso confirmar o consentimento para registrar a voz.","err"); return; }
+
+  const btn=$("v-submit"); btn.disabled=true; btn.innerHTML='<span class="spin"></span> Registrando…';
+  const fd=new FormData();
+  fd.append("name",name); fd.append("consent","true"); fd.append("files",chosenFile,chosenFile.name);
+  try{
+    const r=await fetch("/api/voices",{method:"POST",body:fd});
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.detail||"falha ao registrar");
+    toast(`Voz "${d.voice.name}" registrada com consentimento.`,"ok");
+    $("v-name").value=""; $("v-consent").checked=false; fileInput.value=""; showFile();
+    await loadVoices();
+    $("n-voice").value = d.voice.name;
+  }catch(err){ toast(err.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent="Registrar voz"; }
+});
+
+// ------------------------------------------------------------ narrar
+const speed=$("n-speed"), pause=$("n-pause");
+speed.addEventListener("input",()=>$("n-speed-v").textContent=parseFloat(speed.value).toFixed(2)+"×");
+pause.addEventListener("input",()=>$("n-pause-v").textContent=pause.value+" ms");
+
+let currentJob=null;
+
+async function loadTones(){
+  try{
+    const d=await (await fetch("/api/tones")).json();
+    const sel=$("n-tone"); const keep=sel.value;
+    sel.innerHTML="";
+    for(const t of d.tones){
+      const o=document.createElement("option");
+      o.value=t.key; o.textContent=t.label+" — "+t.description;
+      sel.appendChild(o);
+    }
+    if(keep && [...sel.options].some(o=>o.value===keep)) sel.value=keep;
+  }catch(e){ /* mantém select vazio */ }
+}
+
+$("n-submit").addEventListener("click", async ()=>{
+  const voice=$("n-voice").value, text=$("n-text").value;
+  if(!voice){ toast("Selecione uma voz.","err"); return; }
+  if(!text.trim()){ toast("Escreva o roteiro.","err"); return; }
+
+  const btn=$("n-submit"); btn.disabled=true; btn.innerHTML='<span class="spin"></span> Enviando…';
+  $("result").classList.remove("on");
+  try{
+    const r=await fetch("/api/narrate",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({voice,text,speed:parseFloat(speed.value),paragraph_pause:parseInt(pause.value,10),
+        tone:$("n-tone").value, block_seconds:parseInt($("n-blocks").value,10)})});
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.detail||"falha ao iniciar");
+    $("prog").classList.add("on");
+    $("ctrls").style.display="flex";
+    poll(d.job_id);
+  }catch(err){ toast(err.message,"err"); btn.disabled=false; btn.textContent="Gerar narração"; }
+});
+
+// Controles de pausa/cancelar (granularidade entre blocos).
+$("c-pause").addEventListener("click", async ()=>{
+  if(!currentJob) return;
+  const paused = $("c-pause").dataset.paused==="1";
+  const ep = paused ? "resume" : "pause";
+  try{
+    const r=await fetch(`/api/jobs/${currentJob}/${ep}`,{method:"POST"});
+    if(!r.ok){ const d=await r.json(); throw new Error(d.detail||"falha"); }
+    if(paused){ $("c-pause").dataset.paused="0"; $("c-pause").textContent="⏸ Pausar"; }
+    else { $("c-pause").dataset.paused="1"; $("c-pause").textContent="▶ Continuar"; }
+  }catch(err){ toast(err.message,"err"); }
+});
+$("c-cancel").addEventListener("click", async ()=>{
+  if(!currentJob) return;
+  try{
+    const r=await fetch(`/api/jobs/${currentJob}/cancel`,{method:"POST"});
+    if(!r.ok){ const d=await r.json(); throw new Error(d.detail||"falha"); }
+    toast("Cancelando… (toma efeito no fim do bloco atual)","info");
+  }catch(err){ toast(err.message,"err"); }
+});
+
+function poll(id){
+  currentJob=id;
+  clearInterval(pollTimer);
+  pollTimer=setInterval(async ()=>{
+    try{
+      const j=await (await fetch("/api/jobs/"+id)).json();
+      $("prog-msg").textContent=j.message||j.status;
+      $("prog-elapsed").textContent=Math.round(j.elapsed_seconds)+"s";
+      const bar=$("bar"), fill=bar.firstElementChild;
+      if(j.status==="done"){
+        clearInterval(pollTimer); bar.classList.remove("indet");
+        fill.style.width="100%";
+        $("ctrls").style.display="none";
+        showResult(id, j);
+      } else if(j.status==="error" || j.status==="cancelled"){
+        clearInterval(pollTimer); bar.classList.remove("indet");
+        if(j.status==="cancelled") toast("Narração cancelada.","info");
+        else toast(j.error||"Erro na narração.","err");
+        $("n-submit").disabled=false; $("n-submit").textContent="Gerar narração";
+        $("ctrls").style.display="none";
+        $("prog").classList.remove("on");
+      } else {
+        // Durante execução/pausa, habilita botões conforme o estado.
+        $("c-pause").disabled = !j.can_pause && !j.can_resume;
+        $("c-cancel").disabled = !j.can_cancel;
+        if(j.status==="paused"){ $("c-pause").dataset.paused="1"; $("c-pause").textContent="▶ Continuar"; }
+        else { $("c-pause").dataset.paused="0"; $("c-pause").textContent="⏸ Pausar"; }
+        if(j.total_blocks>0 && j.completed_blocks>0){
+          bar.classList.remove("indet");
+          fill.style.width=Math.round(100*j.completed_blocks/j.total_blocks)+"%";
+        } else { bar.classList.add("indet"); }
+      }
+    }catch(e){ /* rede instável: tenta de novo */ }
+  },1000);
+}
+
+async function loadBlocks(id){
+  try{
+    const d=await (await fetch(`/api/jobs/${id}/blocks`)).json();
+    const wrap=$("blocks-wrap"), list=$("blk-list");
+    if(!d.blocks || d.blocks.length===0){ wrap.style.display="none"; return; }
+    list.innerHTML="";
+    for(const b of d.blocks){
+      const row=document.createElement("div"); row.className="blk";
+      const secs=(b.duration_ms/1000).toFixed(1);
+      row.innerHTML=`<span class="idx">${b.index+1}</span><span class="tx"></span>`+
+        `<span class="du">${secs}s</span>`+
+        `<a class="pl" title="Ouvir bloco" href="${b.audio}" target="_blank">▶</a>`+
+        `<button class="re">Refazer</button>`;
+      row.querySelector(".tx").textContent=b.text;
+      const reBtn=row.querySelector(".re");
+      reBtn.addEventListener("click",()=>regenerateBlock(id,b.index,reBtn));
+      list.appendChild(row);
+    }
+    wrap.style.display="block";
+  }catch(e){ /* sem blocos */ }
+}
+
+async function regenerateBlock(id,index,btn){
+  btn.disabled=true; btn.textContent="Refazendo…";
+  $("result").classList.remove("on");
+  $("prog").classList.add("on"); $("ctrls").style.display="flex";
+  try{
+    const r=await fetch(`/api/jobs/${id}/blocks/${index}/regenerate`,{method:"POST"});
+    if(!r.ok){ const d=await r.json(); throw new Error(d.detail||"falha"); }
+    poll(id);
+  }catch(err){ toast(err.message,"err"); btn.disabled=false; btn.textContent="Refazer"; }
+}
+
+function showResult(id,j){
+  $("player").src="/api/files/"+id+"/mp3";
+  $("dl-wav").href="/api/files/"+id+"/wav";
+  $("dl-mp3").href="/api/files/"+id+"/mp3";
+  $("dl-srt").href="/api/files/"+id+"/srt";
+  $("dl-prov").href="/api/files/"+id+"/provenance";
+  $("result").classList.add("on");
+  $("prog-msg").textContent="pronto ✓";
+  $("n-submit").disabled=false; $("n-submit").textContent="Gerar narração";
+  $("ctrls").style.display="none";
+  toast("Narração concluída! 🎉","ok");
+  loadBlocks(id);
+}
+
+// ------------------------------------------------------------ init
+(async function init(){
+  await Promise.all([loadStatus(), loadVoices(), loadTones()]);
+  fetch("/api/warmup",{method:"POST"}).catch(()=>{});
+  setInterval(loadStatus, 4000);
+})();
+</script>
+</body>
+</html>

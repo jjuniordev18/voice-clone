@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voice-clone"
+version = "0.1.0"
+description = "CLI local que narra roteiros na voz do usuário com clonagem local e marca de proveniência."
+readme = "SPEC.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.7",
+    "pydub>=0.25",
+    "typer>=0.12",
+    "rich>=13.7",
+]
+
+# Extra pesada: só instalada quando você for narrar de verdade.
+# Mantida como extra para que `pip install -e ".[dev]"` NÃO puxe torch agora.
+#
+# Usa `coqui-tts` (fork mantido da comunidade após a Coqui encerrar). O pacote
+# original `TTS` trava em requires_python <3.12; `coqui-tts` suporta 3.10–3.15
+# e continua importando como `TTS` (mesmo modelo XTTS-v2).
+[project.optional-dependencies]
+tts = [
+    "coqui-tts>=0.27.0",
+]
+web = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "python-multipart>=0.0.9",
+]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[project.scripts]
+voice-clone = "voice_clone.cli:app"
+voice-clone-web = "voice_clone.web:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Inclui a página HTML da interface web no wheel (senão some no pacote).
+[tool.setuptools.package-data]
+voice_clone = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Testes "heavy" geram áudio real com o modelo — só rodam com RUN_HEAVY=1.
+addopts = "-m 'not heavy'"
+markers = [
+    "heavy: requer modelo de síntese carregado (CPU lenta); habilitar com RUN_HEAVY=1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.flake8-bugbear]
+# `Form(...)`/`File(...)` nos defaults são o padrão idiomático do FastAPI —
+# as factories devolvem objetos imutáveis, então o B008 não se aplica aqui.
+extend-immutable-calls = ["fastapi.Form", "fastapi.File"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "tests"]
+warn_unused_configs = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+
+# pydub não publica py.typed/stubs; silencia o mypy só para ele.
+[[tool.mypy.overrides]]
+module = "pydub.*"
+ignore_missing_imports = true

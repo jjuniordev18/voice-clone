@@ -1,0 +1,457 @@
+"""Testes da camada web — FastAPI sobre o domínio já testado.
+
+Usa `TestClient` com o motor `fake` (sem ML) para exercitar a fronteira HTTP:
+- upload validado por magic-bytes na fronteira;
+- consentimento re-aplicado no DOMÍNIO (não confia no form);
+- rate limit por voz;
+- narração em background + polling de progresso;
+- proveniência marcando áudio como sintético.
+
+O singleton `_state` do módulo é reconstruído apontando para a tmp_path, para
+nunca tocar em `data/vozes` real.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from voice_clone import web
+from voice_clone.synthesis import FakeSynthesizer
+from voice_clone.voice_profile import VoiceStore
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """Cliente de teste com motor fake e store/limitador/saída na tmp_path."""
+    monkeypatch.setenv("VOICE_CLONE_ENGINE", "fake")
+    monkeypatch.setattr(web, "_DEFAULT_DATA_DIR", tmp_path / "vozes")
+    monkeypatch.setattr(web, "_OUT_ROOT", tmp_path / "out" / "web")
+    monkeypatch.setattr(web, "_state", web._AppState())
+    with TestClient(web.app) as test_client:
+        yield test_client
+
+
+def _seed_voice(client: TestClient, make_wav: Callable[..., Path], name: str = "eu") -> None:
+    ref = make_wav("ref.wav")
+    resp = client.post(
+        "/api/voices",
+        data={"name": name, "consent": "true"},
+        files=[("files", (ref.name, ref.read_bytes(), "audio/wav"))],
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def _seed_no_consent_voice(tmp_path: Path, name: str = "semconsent") -> None:
+    """Grava um perfil SEM consentimento direto no disco (add_voice exige True)."""
+    store = VoiceStore(root=tmp_path / "vozes")
+    audio_dir = store.root / name
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    (audio_dir / "ref.wav").write_bytes(b"RIFF....WAVE")  # conteúdo irrelevante aqui
+    profile = {
+        "name": name,
+        "consent": False,
+        "consent_scope": "",
+        "consent_timestamp": "2026-01-01T00:00:00+00:00",
+        "reference_audios": ["ref.wav"],
+    }
+    (store.root / f"{name}.json").write_text(
+        json.dumps(profile, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _wait_for_job(client: TestClient, job_id: str, timeout_s: float = 30.0) -> dict:
+    """Poll `/api/jobs/{id}` até done/error (a síntese roda em thread de fundo)."""
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/jobs/{job_id}")
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()
+        if payload["status"] in {"done", "error"}:
+            return payload
+        time.sleep(0.05)
+    pytest.fail(f"job {job_id} não terminou em {timeout_s}s")
+
+
+class TestStatusEIndex:
+    def test_index_retorna_html(self, client: TestClient) -> None:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "text/html" in resp.headers["content-type"]
+        assert "Voice Clone" in resp.text
+
+    def test_status_reflete_motor_fake(self, client: TestClient) -> None:
+        resp = client.get("/api/status")
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["engine"] == "fake"
+        assert payload["model_loaded"] is True
+        assert payload["voice_count"] == 0
+
+
+class TestVoiceAddWeb:
+    def test_registra_voz_com_consentimento(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.get("/api/voices")
+        voices = resp.json()["voices"]
+        assert len(voices) == 1
+        assert voices[0]["name"] == "eu"
+        assert voices[0]["consent_scope"]  # escopo preenchido pelo domínio
+
+    def test_sem_consentimento_400(self, client: TestClient, make_wav: Callable[..., Path]) -> None:
+        ref = make_wav("ref.wav")
+        resp = client.post(
+            "/api/voices",
+            data={"name": "eu", "consent": "false"},
+            files=[("files", (ref.name, ref.read_bytes(), "audio/wav"))],
+        )
+        assert resp.status_code == 400
+
+    def test_audio_invalido_400(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/voices",
+            data={"name": "eu", "consent": "true"},
+            files=[("files", ("fake.wav", b"nao e audio", "audio/wav"))],
+        )
+        assert resp.status_code == 400
+
+    def test_sem_arquivo_422(self, client: TestClient) -> None:
+        resp = client.post("/api/voices", data={"name": "eu", "consent": "true"})
+        assert resp.status_code == 422  # FastAPI exige o campo files
+
+
+class TestNarrateWeb:
+    def test_voz_inexistente_400(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/narrate", json={"voice": "fantasma", "text": "Olá.", "speed": 1.0}
+        )
+        assert resp.status_code == 400
+
+    def test_voz_sem_consentimento_403(
+        self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Reaponta o store para a tmp_path do fixture e grava perfil sem consentimento.
+        monkeypatch.setattr(web._state, "store", VoiceStore(root=tmp_path / "vozes"))
+        _seed_no_consent_voice(tmp_path)
+        resp = client.post(
+            "/api/narrate", json={"voice": "semconsent", "text": "Olá.", "speed": 1.0}
+        )
+        assert resp.status_code == 403
+
+    def test_texto_vazio_400(self, client: TestClient) -> None:
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "   ", "speed": 1.0}
+        )
+        assert resp.status_code == 400
+
+    def test_velocidade_fora_do_range_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Olá.", "speed": 99.0}
+        )
+        assert resp.status_code == 400
+
+    def test_narracao_happy_path_gera_arquivos(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate",
+            json={"voice": "eu", "text": "Olá mundo.\n\nSegundo parágrafo.", "speed": 1.0},
+        )
+        assert resp.status_code == 200, resp.text
+        job_id = resp.json()["job_id"]
+
+        payload = _wait_for_job(client, job_id)
+        assert payload["status"] == "done", payload.get("error")
+        assert payload["total_blocks"] == 2
+        assert payload["completed_blocks"] == 2
+        assert payload["result"]["duration_ms"] > 0
+
+        # Os quatro artefatos são servidos e a proveniência marca sintético.
+        for kind in ("wav", "mp3", "srt", "provenance"):
+            r = client.get(f"/api/files/{job_id}/{kind}")
+            assert r.status_code == 200, kind
+        prov = json.loads(client.get(f"/api/files/{job_id}/provenance").text)
+        assert prov["synthetic"] is True
+        assert prov["voice_name"] == "eu"
+
+    def test_progresso_reporta_blocos(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois.\n\nTrês.", "speed": 1.0}
+        )
+        job_id = resp.json()["job_id"]
+        payload = _wait_for_job(client, job_id)
+        assert payload["total_blocks"] == 3
+
+
+class TestFilesSeguranca:
+    def test_kind_desconhecido_404(self, client: TestClient) -> None:
+        resp = client.get("/api/files/qualquer/executavel")
+        assert resp.status_code == 404
+
+    def test_job_inexistente_404(self, client: TestClient) -> None:
+        resp = client.get("/api/files/inexistente/wav")
+        assert resp.status_code == 404
+
+    def test_block_index_fora_do_range_404(self, client: TestClient) -> None:
+        resp = client.get("/api/files/qualquer/block?index=99")
+        assert resp.status_code == 404
+
+
+class _GateSynth:
+    """FakeSynthesizer que bloqueia numa `Event` — permite controlar o timing.
+
+    Satisfaz o Protocol `Synthesizer`. `entered` sinaliza que a síntese começou;
+    `gate.set()` libera. Usado para testar cancelar/pausar de forma determinística.
+    """
+
+    loaded = True
+
+    def __init__(self, real: FakeSynthesizer) -> None:
+        import threading
+
+        self._real = real
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+
+    def synthesize(self, text, *, voice_name, reference_audios):
+        self.entered.set()
+        self.gate.wait(timeout=5.0)
+        return self._real.synthesize(
+            text, voice_name=voice_name, reference_audios=reference_audios
+        )
+
+
+def _poll_until(client: TestClient, job_id: str, want: set[str], timeout_s: float = 15.0) -> dict:
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        payload = client.get(f"/api/jobs/{job_id}").json()
+        if payload["status"] in want:
+            return payload
+        time.sleep(0.03)
+    pytest.fail(f"job {job_id} não atingiu {want} em {timeout_s}s (último: {payload['status']})")
+
+
+class TestTomEControleWeb:
+    def test_tones_listados(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        resp = client.get("/api/tones")
+        assert resp.status_code == 200
+        keys = {t["key"] for t in resp.json()["tones"]}
+        assert {"neutro", "dramatico", "brincadeira"} <= keys
+
+    def test_tone_invalido_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Olá.", "tone": "invalido"}
+        )
+        assert resp.status_code == 400
+
+    def test_block_seconds_invalido_400(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Olá.", "block_seconds": 5}
+        )
+        assert resp.status_code == 400
+
+    def test_tone_registrado_na_proveniencia_web(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate",
+            json={"voice": "eu", "text": "Olá.\n\nOi.", "tone": "dramatico"},
+        )
+        job_id = resp.json()["job_id"]
+        _wait_for_job(client, job_id)
+        prov = json.loads(client.get(f"/api/files/{job_id}/provenance").text)
+        assert prov["tone"] == "dramatico"
+
+    def test_job_expor_tone_e_corte(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate",
+            json={"voice": "eu", "text": "Olá.", "tone": "calmo", "block_seconds": 60},
+        )
+        payload = client.get(f"/api/jobs/{resp.json()['job_id']}").json()
+        assert payload["tone"] == "calmo"
+        assert payload["block_seconds"] == 60
+
+
+class TestCancelamentoPausaWeb:
+    """Testes determinísticos de cancelar/pausar usando um sintetizador gated.
+
+    O `_GateSynth` bloqueia a síntese do bloco numa `Event`, então o teste
+    controla exatamente quando o worker avança — sem depender de corrida.
+    """
+
+    def _gated(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> _GateSynth:
+        from voice_clone.synthesis import FakeSynthesizer
+
+        gate = _GateSynth(FakeSynthesizer())
+        monkeypatch.setattr(web._state, "synthesizer", gate)
+        return gate
+
+    def test_cancelar_entre_blocos(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        make_wav: Callable[..., Path],
+    ) -> None:
+        gate = self._gated(client, monkeypatch)
+        _seed_voice(client, make_wav)
+        # Roteiro de 3 blocos; o gate trava o bloco 0.
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois.\n\nTrês."}
+        )
+        job_id = resp.json()["job_id"]
+        # Espera o worker entrar na síntese do bloco 0.
+        assert gate.entered.wait(timeout=5.0)
+        # Pede cancelamento e deixa o gate liberar (bloco 0 completa, depois cancela).
+        r = client.post(f"/api/jobs/{job_id}/cancel")
+        assert r.status_code == 200
+        gate.gate.set()
+        payload = _poll_until(client, job_id, {"cancelled"})
+        assert payload["status"] == "cancelled"
+        # Só o bloco 0 foi narrado antes do cancelamento.
+        assert payload["completed_blocks"] == 1
+
+    def test_cancelar_job_concluido_409(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post("/api/narrate", json={"voice": "eu", "text": "Olá."})
+        job_id = resp.json()["job_id"]
+        _wait_for_job(client, job_id)
+        r = client.post(f"/api/jobs/{job_id}/cancel")
+        assert r.status_code == 409
+
+    def test_pausar_e_retomar(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        make_wav: Callable[..., Path],
+    ) -> None:
+        gate = self._gated(client, monkeypatch)
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois.\n\nTrês."}
+        )
+        job_id = resp.json()["job_id"]
+        assert gate.entered.wait(timeout=5.0)
+
+        # Pausa antes de liberar o bloco 0.
+        assert client.post(f"/api/jobs/{job_id}/pause").status_code == 200
+        gate.gate.set()
+        # O worker completa bloco 0 e para no bloco 1 (pausado).
+        payload = _poll_until(client, job_id, {"paused"})
+        assert payload["status"] == "paused"
+
+        # Retoma e espera concluir.
+        assert client.post(f"/api/jobs/{job_id}/resume").status_code == 200
+        payload = _poll_until(client, job_id, {"done"})
+        assert payload["status"] == "done"
+        assert payload["completed_blocks"] == 3
+
+    def test_pausar_job_concluido_409(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post("/api/narrate", json={"voice": "eu", "text": "Olá."})
+        job_id = resp.json()["job_id"]
+        _wait_for_job(client, job_id)
+        assert client.post(f"/api/jobs/{job_id}/pause").status_code == 409
+
+
+class TestRefazerBlocoWeb:
+    def test_regenerate_renarra_apenas_um(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois.\n\nTrês."}
+        )
+        job_id = resp.json()["job_id"]
+        _wait_for_job(client, job_id)
+
+        # Lista os blocos prontos.
+        blocks = client.get(f"/api/jobs/{job_id}/blocks").json()["blocks"]
+        assert [b["index"] for b in blocks] == [0, 1, 2]
+        assert blocks[1]["text"] == "Dois."
+
+        # Áudio do bloco é servido.
+        audio = client.get(f"/api/files/{job_id}/block?index=1")
+        assert audio.status_code == 200
+
+        # Refaz só o bloco 1.
+        r = client.post(f"/api/jobs/{job_id}/blocks/1/regenerate")
+        assert r.status_code == 200
+        payload = _wait_for_job(client, job_id)
+        assert payload["status"] == "done", payload.get("error")
+        assert "bloco 2" in payload["message"]  # mensagem cita o bloco (1-based)
+
+    def test_regenerate_indice_invalido_404(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post("/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois."})
+        job_id = resp.json()["job_id"]
+        _wait_for_job(client, job_id)
+        assert client.post(f"/api/jobs/{job_id}/blocks/99/regenerate").status_code == 404
+
+    def test_regenerate_job_em_execucao_409(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        _seed_voice(client, make_wav)
+        resp = client.post("/api/narrate", json={"voice": "eu", "text": "Um.\n\nDois."})
+        job_id = resp.json()["job_id"]
+        # Não espera concluir: deve recusar enquanto roda.
+        r = client.post(f"/api/jobs/{job_id}/blocks/0/regenerate")
+        assert r.status_code == 409
+        _wait_for_job(client, job_id)
+
+
+class TestRateLimitWeb:
+    def test_estoura_limite_429(self, client: TestClient, make_wav: Callable[..., Path]) -> None:
+        # Rebaixa o limite para 1 evento/s para não precisar de 30 chamadas.
+        from voice_clone.security import VoiceRateLimiter
+
+        limiter = VoiceRateLimiter(
+            max_events=1,
+            window_seconds=60.0,
+            state_path=web._state.store.root / ".ratelimit.json",
+        )
+        web._state.limiter = limiter
+
+        _seed_voice(client, make_wav)
+        first = client.post("/api/narrate", json={"voice": "eu", "text": "Olá.", "speed": 1.0})
+        assert first.status_code == 200
+        _wait_for_job(client, first.json()["job_id"])
+
+        second = client.post("/api/narrate", json={"voice": "eu", "text": "Oi.", "speed": 1.0})
+        assert second.status_code == 429

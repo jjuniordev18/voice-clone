@@ -1,0 +1,43 @@
+# --- Ambiente Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# --- Dados locais e artefatos de execução: NUNCA versionar ---
+# `data/` guarda as gravações de voz do usuário (biométricas, ligadas ao
+# consentimento) e o certificado CA local. Privacidade em primeiro lugar.
+data/
+# `out/` guarda narrações geradas (wav/mp3/srt/blocos/manifest/histórico).
+out/
+
+# --- Binários de terceiros (~219 MB): baixar/compilar localmente ---
+# Ver SPEC.md (seção Commands) para obter um build compartilhado do FFmpeg
+# em vendor/ffmpeg-shared/bin.
+vendor/
+
+# --- Áudio e pesos de modelo gerados ---
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.opus
+*.pth
+*.ckpt
+*.bin
+
+# --- Sistema / editor ---
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
