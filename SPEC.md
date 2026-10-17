@@ -224,3 +224,7 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
    clonador de pt-BR — perderia a clonagem.)
 2. **Volume esperado:** narração por lote de roteiros longos em CPU pode levar
    dezenas de minutos. Confirma uso em background/fila?
+3. **Acessibilidade da UI:** o Chrome DevTools reporta 10 campos de formulário
+   sem `<label for>` associado — leitores de tela anunciam esses campos sem nome.
+   Correção barata (vincular `for`/`id`), ainda não feita por estar fora do
+   escopo das features recentes. Achado na verificação real no navegador.
