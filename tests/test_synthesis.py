@@ -1,6 +1,6 @@
-"""Testes do módulo synthesis — protocolo Synthesizer + FakeSynthesizer (Task 5).
+"""Testes do módulo synthesis, protocolo Synthesizer + FakeSynthesizer (Task 5).
 
-O FakeSynthesizer é determinístico e SEM ML: duração proporcional ao texto.
+O FakeSynthesizer é determinístico e sem ML: duração proporcional ao texto.
 É ele que permite testar narration/export em milissegundos, sem CPU de modelo.
 """
 
@@ -39,14 +39,14 @@ class TestFakeSynthesizer:
     def test_duracao_proporcional_e_exata(self) -> None:
         synth = FakeSynthesizer(ms_per_char=50)
         longo = _synth(synth, "abcdef")  # 6 chars
-        assert len(longo) == 6 * 50  # 300ms — determinístico p/ testar SRT
+        assert len(longo) == 6 * 50  # 300ms, determinístico p/ testar SRT
 
     def test_texto_maior_daudio_maior(self) -> None:
         synth = FakeSynthesizer()
         assert len(_synth(synth, "abcdef")) > len(_synth(synth, "abc"))
 
     def test_concatenacao_soma_duracao(self) -> None:
-        # narration vai concatenar blocos — a soma deve ser exata.
+        # narration vai concatenar blocos, então a soma deve ser exata.
         synth = FakeSynthesizer()
         a = _synth(synth, "ab")
         b = _synth(synth, "cd")
@@ -76,7 +76,7 @@ class TestXTTSSynthesizer:
         assert isinstance(synth, Synthesizer)
 
     def test_sem_audio_referencia_erro_claro(self) -> None:
-        # Antes de tocar no motor, exige referência — falha barata e clara.
+        # Antes de tocar no motor, exige referência: falha barata e clara.
         synth = XTTSSynthesizer()
         with pytest.raises(ValidationError, match="refer"):
             synth.synthesize("olá", voice_name="eu", reference_audios=[])
@@ -86,7 +86,7 @@ class TestXTTSSynthesizer:
     ) -> None:
         # Força o ramo "TTS não instalado": marca `TTS` (e `TTS.api`) como
         # ausente no sys.modules, de modo que o import lazy de `_ensure_loaded`
-        # levante ImportError — que o adaptador converte num RuntimeError com
+        # levante ImportError, que o adaptador converte num RuntimeError com
         # mensagem de instalação clara, NUNCA um ImportError cru. Assim o teste
         # não depende de o motor estar (ou não) instalado no ambiente.
         import sys

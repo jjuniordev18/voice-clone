@@ -1,7 +1,7 @@
-"""Testes do módulo voice_profile — registro de vozes com consentimento (Task 4).
+"""Testes do módulo voice_profile, registro de vozes com consentimento (Task 4).
 
-Regra de domínio central: NÃO existe caminho para sintetizar sobre uma voz sem
-consentimento registrado. O gate fica no domínio, não na CLI — abusar da
+Regra de domínio central: não existe caminho para sintetizar com uma voz sem
+consentimento registrado. O gate fica no domínio, não na CLI: abusar da
 interface não burla a regra.
 """
 
@@ -143,7 +143,7 @@ class TestPersistencia:
 
     def test_list_voices_ignora_json_oculto(self, store: VoiceStore, valid_wav: Path) -> None:
         # Regressão: o store guarda estado interno (ex.: `.ratelimit.json`) no mesmo
-        # diretório. O glob("*.json") do pathlib pega ocultos — sem o filtro, o
+        # diretório. O glob("*.json") do pathlib pega ocultos; sem o filtro, o
         # list_voices tentava interpretar esse estado como perfil e quebrava.
         store.add_voice(name="eu", audios=[valid_wav], consent=True)
         (store.root / ".ratelimit.json").write_text(

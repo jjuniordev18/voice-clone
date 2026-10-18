@@ -2,7 +2,7 @@
 
 Identifica quem intercepta o TLS (proxy corporativo / antivírus) expondo a
 cadeia de certificados apresentada e comparando com o trust store do Python
-(certifi) e do Windows. Só leitura — não baixa nada, não desativa SSL.
+(certifi) e do Windows. Só leitura: não baixa nada e não desativa SSL.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def main() -> int:
     print("\n=== cadeia de certificados apresentada por", f"{HOST}:{PORT} ===")
     ctx = ssl.create_default_context()
     # Mesmo comportamento do requests: verifica a cadeia. Se falhar, mostramos
-    # a cadeia de qualquer forma com CERT_NONE para INSPEÇÃO (não para uso).
+    # a cadeia de qualquer forma com CERT_NONE para inspeção (não para uso).
     try:
         with (
             socket.create_connection((HOST, PORT), timeout=15) as sock,

@@ -1,4 +1,4 @@
-"""Voice Clone — narração de roteiros com clonagem de voz local.
+"""Voice Clone, narração de roteiros com clonagem de voz local.
 
 Módulos (ordem de dependência, ver tasks/plan.md):
     security      -> validação de fronteira, rate limit, erros tipados

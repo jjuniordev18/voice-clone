@@ -1,6 +1,6 @@
-"""Testes do módulo security — validação de fronteira (Task 2).
+"""Testes do módulo security, validação de fronteira (Task 2).
 
-Foco: anti-traversal de caminho e validação de áudio por CONTEÚDO
+Foco: anti-traversal de caminho e validação de áudio por conteúdo
 (magic-bytes), não por extensão. Inclui abuse cases conforme a spec.
 """
 
@@ -39,7 +39,7 @@ class TestValidatePathOut:
             validate_path_out("C:/windows/system32/evil.dll", base=tmp_path)
 
     def test_traversal_intermediario_normalizado_permitido(self, tmp_path: Path) -> None:
-        # "a/../b" resolve para "b" — ainda dentro do base, deve ser aceito.
+        # "a/../b" resolve para "b", ainda dentro da base, e deve ser aceito.
         out = validate_path_out("a/../b.wav", base=tmp_path)
         assert out == (tmp_path / "b.wav").resolve()
 
@@ -140,10 +140,10 @@ class TestVoiceRateLimiter:
 
 # ---------------------------------------------------------------- persistência
 class TestVoiceRateLimiterPersistence:
-    """Rate limit PRECISA persistir entre invocações do CLI one-shot.
+    """Rate limit precisa persistir entre invocações do CLI one-shot.
 
     Sem isso, um CLI que reinicia a cada execução teria um limitador em memória
-    que nunca acumula — um no-op disfarçado de controle de segurança.
+    que nunca acumula, virando um no-op disfarçado de controle de segurança.
     """
 
     def test_persiste_entre_instancias(self, tmp_path: Path) -> None:

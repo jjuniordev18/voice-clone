@@ -22,7 +22,8 @@ def _build_wav_bytes(*, seconds: float = 0.05, rate: int = 8000) -> bytes:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        # Amplitude baixa (silêncio quase) — conteúdo irrelevante p/ magic-bytes.
+        # Amplitude baixa (quase silêncio); o conteúdo é irrelevante para o
+        # teste de magic-bytes.
         w.writeframes(b"\x00\x00" * n_frames)
     return buf.getvalue()
 

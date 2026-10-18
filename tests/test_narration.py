@@ -1,7 +1,8 @@
-"""Testes do módulo narration — fila com retomada (Task 7).
+"""Testes do módulo narration, fila com retomada (Task 7).
 
 Quatro propriedades centrais:
-- idempotência: 2ª execução NÃO reprocessa blocos prontos
+
+- idempotência: a 2ª execução não reprocessa blocos prontos
 - retomada: falha parcial retoma do ponto exato da falha
 - fingerprint: script/voz/corte alterados invalidam a fila (não mistura áudio)
 - saneamento: pontuação que o TTS vocaliza (reticências) é removida
@@ -120,12 +121,12 @@ class TestPreviewScript:
 
     def test_igual_ao_primeiro_bloco_de_uma_frase(self) -> None:
         # Invariante: quando o 1º parágrafo tem uma frase só, pré-escuta e
-        # primeiro bloco da narração coincidem — mesmo texto, mesma pontuação.
+        # primeiro bloco da narração coincidem: mesmo texto, mesma pontuação.
         script = "Única frase do roteiro.\n\nOutro parágrafo aqui."
         assert preview_script(script) == split_blocks(script)[0]
 
     def test_corta_em_palavra_inteira(self) -> None:
-        # Cortar no meio de uma palavra deixa o resto "mudo" — ruim justamente
+        # Cortar no meio de uma palavra deixa o resto "mudo", ruim justamente
         # numa pré-escuta que serve para julgar a entonação.
         script = "Uma frase bem longa " * 20
         assert preview_script(script, max_chars=30) == "Uma frase bem longa Uma frase"
@@ -136,7 +137,7 @@ class TestPreviewScript:
 
     def test_saneia_pontuacao_antes_de_dividir_frase(self) -> None:
         # Sem saneamento prévio, as reticências dividiriam a frase e a pré-escuta
-        # diria só "Olá," — enquanto a narração real fala "Olá, tudo bem?".
+        # diria só "Olá,", enquanto a narração real fala "Olá, tudo bem?".
         assert preview_script("Olá... tudo bem? Segunda.") == "Olá, tudo bem?"
 
     def test_max_chars_invalido_limitado_a_1(self) -> None:

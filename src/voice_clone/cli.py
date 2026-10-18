@@ -1,14 +1,15 @@
-"""Módulo cli — interface de terminal (Task 9).
+"""Módulo cli, interface de terminal (Task 9).
 
 Comandos:
-- `voice add`   : registra voz exige consentimento explícito
+
+- `voice add`   : registrar uma voz exige consentimento explícito
 - `narrate`     : narra um roteiro → wav + mp3 + srt + proveniência
 
 Validação na fronteira: todo input passa por security/voice_profile antes de
 tocar o domínio. Erros viram exit code != 0 com mensagem legível.
 
-Usa `Annotated` do typer (forma moderna) — evita B008 de `typer.Option` em
-defaults e deixa as opções explícitas na assinatura.
+Usa `Annotated` do typer, que evita B008 de `typer.Option` em defaults e deixa
+as opções explícitas na assinatura.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from voice_clone.security import ValidationError, VoiceRateLimiter
 from voice_clone.synthesis import FakeSynthesizer, Synthesizer, XTTSSynthesizer
 from voice_clone.voice_profile import VoiceStore
 
-app = typer.Typer(help="Voice Clone — narra roteiros na sua voz, local e com proveniência.")
+app = typer.Typer(help="Voice Clone: narra roteiros na sua voz, local e com proveniência.")
 voice_app = typer.Typer(help="Gerenciar vozes registradas.")
 app.add_typer(voice_app, name="voice")
 
@@ -109,14 +110,14 @@ def narrate(
     rate_limit: RateLimitOpt = 30,
     data_dir: DataDirOpt = _DEFAULT_DATA_DIR,
 ) -> None:
-    """Narrá o roteiro na voz registrada → wav + mp3 + srt + proveniência."""
+    """Narrar o roteiro na voz registrada: wav + mp3 + srt + proveniência."""
     store = VoiceStore(root=data_dir)
     try:
-        # Gate de consentimento no DOMÍNIO — não só na interface.
+        # Gate de consentimento no domínio, não só na interface.
         profile = store.require_consent(voice)
 
-        # Rate limit ATIVO e PERSISTENTE (critério #6): sem state em disco, um
-        # CLI one-shot reiniciaria o contador a cada execução e seria no-op.
+        # Rate limit ativo e persistente (critério #6): sem state em disco, um
+        # CLI one-shot reiniciaria o contador a cada execução e viraria no-op.
         limiter = VoiceRateLimiter(
             max_events=rate_limit, window_seconds=60.0,
             state_path=store.root / ".ratelimit.json",
@@ -127,7 +128,7 @@ def narrate(
             raise ValidationError(f"roteiro não encontrado: {script}")
         text = script.read_text(encoding="utf-8")
 
-        # Falha rápida: valida tom e corte ANTES da síntese cara (CPU, minutos).
+        # Falha rápida: valida tom e corte antes da síntese cara (CPU, minutos).
         if tone not in TONE_PRESETS:
             raise ValidationError(
                 f"tom desconhecido: {tone!r} (use um de {sorted(TONE_PRESETS)})"

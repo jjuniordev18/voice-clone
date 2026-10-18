@@ -1,4 +1,4 @@
-"""Módulo synthesis — protocolo Synthesizer + adaptadores (Task 5/6).
+"""Módulo synthesis, protocolo Synthesizer + adaptadores (Task 5/6).
 
 O motor fica atrás do Protocol `Synthesizer`. Isso permite:
 - mockar nos testes (FakeSynthesizer, sem ML) → TDD rápido em CPU/CI
@@ -44,7 +44,7 @@ class Synthesizer(Protocol):
 
 
 class FakeSynthesizer:
-    """Motor determinístico SEM ML — gera silêncio proporcional ao texto.
+    """Motor determinístico sem ML: gera silêncio proporcional ao texto.
 
     Desbloqueia TDD de narration/export sem carregar modelo nem CPU. A duração
     é função determinística do comprimento do texto (ms_per_char), para que o
@@ -63,7 +63,7 @@ class FakeSynthesizer:
         reference_audios: Sequence[Path],
     ) -> AudioSegment:
         # Não valida texto: validação é papel da camada de domínio (narration).
-        # Este é um double de teste — só precisa ser determinístico e rápido.
+        # Este é um double de teste e só precisa ser determinístico e rápido.
         duration_ms = len(text) * self.ms_per_char
         return AudioSegment.silent(duration=duration_ms, frame_rate=self.frame_rate)
 
@@ -73,18 +73,18 @@ def _ensure_vendored_ffmpeg_on_path() -> None:
 
     O `torchcodec` carrega as DLLs compartilhadas do FFmpeg (`avcodec`,
     `avformat`, ...) via ctypes. No Windows, quando um DLL é carregado pelo
-    caminho completo, suas dependências NÃO são procuradas na pasta do próprio
-    DLL por padrão — só em System32, diretório do app e PATH. Um build estático
+    caminho completo, suas dependências não são procuradas na pasta do próprio
+    DLL por padrão: só em System32, diretório do app e PATH. Um build estático
     (ex.: `ffmpeg.exe` isolado) não expõe essas bibliotecas, então o torchcodec
     falha com "Could not find module ... (or one of its dependencies)".
 
     Este projeto vendor um build compartilhado em `vendor/ffmpeg-shared/bin`
-    (relativo à raiz do pacote). Se existir, ela é antecipada ao PATH **antes**
-    de o torchcodec carregar o FFmpeg — de forma idempotente e sem sobrescrever
+    (relativo à raiz do pacote). Se existir, ela é antecipada ao PATH antes de
+    o torchcodec carregar o FFmpeg, de forma idempotente e sem sobrescrever
     o resto do PATH. Se não existir, não faz nada: deixa o torchcodec usar
     qualquer FFmpeg compartilhado já no PATH do usuário (comportamento upstream).
 
-    Chamada sob demanda por `XTTSSynthesizer._ensure_loaded` — não tem efeito em
+    Chamada sob demanda por `XTTSSynthesizer._ensure_loaded`, sem efeito em
     import, então `FakeSynthesizer` e os testes não são afetados.
     """
     # synthesis.py vive em <raiz>/src/voice_clone/; a raiz é dois níveis acima.
@@ -100,20 +100,21 @@ def _ensure_vendored_ffmpeg_on_path() -> None:
 class XTTSSynthesizer:
     """Adaptador XTTS-v2 via fork mantido `coqui-tts` (Task 6).
 
-    Import LAZY do pacote `TTS`: instanciar não puxa torch nem o modelo — só
+    Import lazy do pacote `TTS`: instanciar não puxa torch nem o modelo; só
     `.synthesize()` carrega (ou falha com instrução de instalação clara). Isso
     mantém o módulo importável e os testes rápidos mesmo sem a extra `[tts]`.
 
     É fiel à spec: XTTS-v2, pt-BR, clonagem zero-shot. Fica atrás do Protocol
-    `Synthesizer` — trocar o motor não afeta narration/export.
+    `Synthesizer`, então trocar o motor não afeta narration/export.
     """
 
     def __init__(self, *, model_name: str = "tts_models/multilingual/multi-dataset/xtts_v2"):
         self._model_name = model_name
         self._tts: object | None = None  # cache do modelo carregado (lazy)
-        # A carga do modelo (~2-4GB) não é idempotente barato: duas threads (ex.:
-        # warmup do lifespan + primeiro narrate) poderiam carregar em duplicidade.
-        # O lock protege o check-then-load; o dobro do check evita contention.
+        # A carga do modelo (~2-4GB) não é barata nem idempotente: duas threads
+        # (ex.: warmup do lifespan + primeiro narrate) poderiam carregar em
+        # duplicidade. O lock protege o check-then-load; o dobro do check
+        # evita contention.
         self._load_lock = threading.Lock()
 
     def _ensure_loaded(self) -> object:

@@ -1,8 +1,8 @@
-"""Módulo export — wav/mp3 + SRT + marca de proveniência + prosódia (Task 8/10).
+"""Módulo export, wav/mp3 + SRT + marca de proveniência + prosódia (Task 8/10).
 
 Concatena os blocos narrados, aplica prosódia (velocidade via ffmpeg `atempo`,
 pausa entre parágrafos), emite `.wav` e `.mp3`, gera `.srt` com timings reais
-do áudio final, e grava uma marca de **proveniência** (sidecar JSON + tags ID3
+do áudio final, e grava uma marca de proveniência (sidecar JSON + tags ID3
 no mp3) que deixa explícito que o áudio é sintético, de qual voz, e quando.
 
 Proveniência é exigência da skill security-and-hardening: áudio sintético deve
@@ -50,7 +50,7 @@ _MIN_PITCH, _MAX_PITCH = 0.6, 1.6
 class TonePreset:
     """Preset de tom/estilo aplicado na exportação.
 
-    XTTS-v2 não aceita "emoções" como parâmetro, então approximamos cada estilo
+    XTTS-v2 não aceita "emoções" como parâmetro, então aproximamos cada estilo
     por (pitch via rubberband) + (multiplicador de velocidade). `label` é o nome
     mostrado na interface; `key` é o valor enviado pela API.
     """
@@ -88,7 +88,7 @@ class ExportResult:
 
 
 def format_srt_timestamp(millis: int) -> str:
-    """Converte milissegundos para o timestamp SRT `HH:MM:SS,mmm`. Nunca negativo."""
+    """Converte milissegundos para o timestamp SRT `HH:MM:SS,mmm`. Valores negativos viram 0."""
     ms = max(0, millis)
     hours, rem = divmod(ms, _MILLIS_PER_HOUR)
     minutes, rem = divmod(rem, _MILLIS_PER_MINUTE)
@@ -110,7 +110,7 @@ def _render_srt(cues: Sequence[tuple[int, int, str]]) -> str:
 def generate_srt(blocks: Sequence[BlockResult]) -> str:
     """Gera o SRT com timings cumulativos a partir das durações dos blocos.
 
-    Mantida como API pública/testada. Prosódia usa `_render_srt` diretamente
+    Mantida como API pública e testada. A prosódia usa `_render_srt` diretamente
     com o timeline real do áudio final.
     """
     cues: list[tuple[int, int, str]] = []
@@ -192,7 +192,7 @@ def export_narration(
     """Concatena blocos, aplica prosódia e emite wav + mp3 + srt + proveniência.
 
     `speed` muda a fala (ffmpeg atempo, timbre preservado); `paragraph_pause_ms`
-    insere silêncio ABSOLUTO entre parágrafos (não após o último). `tone` seleciona
+    insere silêncio absoluto entre parágrafos, sem após o último. `tone` seleciona
     um preset de tom/estilo (pitch + multiplicador de velocidade) de `TONE_PRESETS`.
     O SRT usa o timeline real do áudio final. Falha fechada se `voice_name` ausente
     ou `tone` desconhecido.
@@ -200,7 +200,7 @@ def export_narration(
     preset = TONE_PRESETS.get(tone)
     if preset is None:
         raise ValidationError(
-            f"tom desconhecido: {tone!r} — use um de {sorted(TONE_PRESETS)}"
+            f"tom desconhecido: {tone!r}, use um de {sorted(TONE_PRESETS)}"
         )
     # Velocidade efetiva = velocidade do usuario x multiplicador do preset.
     effective_speed = speed * preset.speed
@@ -224,7 +224,7 @@ def export_narration(
         audio = AudioSegment.from_wav(block.audio_path)
         audio = _apply_prosody(audio, effective_speed, pitch=preset.pitch)
 
-        # Pausa ABSOLUTA entre parágrafos (não após o último bloco).
+        # Pausa absoluta entre parágrafos (não após o último bloco).
         if index > 0 and paragraph_pause_ms > 0:
             silence = AudioSegment.silent(
                 duration=paragraph_pause_ms, frame_rate=audio.frame_rate
@@ -239,7 +239,7 @@ def export_narration(
         cursor_ms = end
 
     timestamp = datetime.now(UTC).isoformat()
-    label = "Audio sintetizado por clonagem de voz — não é gravação de voz real"
+    label = "Áudio sintetizado por clonagem de voz, não é gravação de voz real"
 
     # Proveniência embutida no mp3 via tags ID3 (ffmpeg); wav mantém o sidecar.
     tags = {

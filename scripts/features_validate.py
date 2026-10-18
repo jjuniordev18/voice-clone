@@ -1,9 +1,10 @@
-"""Validação E2E das features novas com o motor REAL (XTTS-v2) — in-process.
+"""Validação E2E das features novas com o motor real (XTTS-v2), in-process.
 
 Cobre, de ponta a ponta, o que os testes unitários não provam com o motor real:
 
 1. **Bug dos pontos**: um roteiro com reticências é saneado antes de chegar ao
-   XTTS (o manifest deve registrar o texto SEM "..." — medido, o TTS vocaliza).
+   XTTS (medido: o TTS vocaliza os pontos, então o manifest registra o texto
+   sem "...").
 2. **Tom/estilo**: `tone=dramatico` é aplicado na exportação real (rubberband)
    e registrado na proveniência (pitch, tom, velocidade efetiva).
 3. **Corte por tempo**: `block_seconds=60` divide por duração estimada, não por
@@ -30,7 +31,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from voice_clone import web  # noqa: E402
 
-# Roteiro COM reticências (o bug reportado) — deve ser saneado p/ vírgula.
+# Roteiro com reticências (o bug reportado): deve ser saneado p/ vírgula.
 SCRIPT_PONTOS = "Olá... tudo bem com você hoje? Esta é uma narração de validação."
 
 TIMEOUT_S = 300.0
@@ -54,7 +55,7 @@ def _wait(client: TestClient, job_id: str, label: str) -> dict:
 
 
 def main() -> int:
-    print("=== Voice Clone — validação das features novas (motor real) ===", flush=True)
+    print("=== Voice Clone: validação das features novas (motor real) ===", flush=True)
     t0 = time.monotonic()
 
     with TestClient(web.app) as client:
@@ -95,7 +96,7 @@ def main() -> int:
         if "," not in texto:
             print("[ERRO] esperava vírgula no lugar da reticência", flush=True)
             return 1
-        print("  OK — reticências saneadas (viraram vírgula) antes do XTTS", flush=True)
+        print("  OK: reticências saneadas (viraram vírgula) antes do XTTS", flush=True)
 
         # A proveniência deve registrar o tom aplicado.
         prov = json.loads(client.get(f"/api/files/{job_id}/provenance").text)
@@ -104,7 +105,7 @@ def main() -> int:
         if prov["tone"] != "dramatico" or prov["tone_pitch"] != 0.87:
             print("[ERRO] tom não registrado na proveniência", flush=True)
             return 1
-        print("  OK — tom dramatico aplicado (rubberband) e registrado", flush=True)
+        print("  OK: tom dramatico aplicado (rubberband) e registrado", flush=True)
 
         # ---- 2) Corte por tempo (~1 min) num roteiro longo.
         print("\n[2] corte por tempo (block_seconds=60)", flush=True)
@@ -124,12 +125,12 @@ def main() -> int:
         if n_blocos < 2:
             print("[ERRO] corte por tempo não dividiu o roteiro longo", flush=True)
             return 1
-        print("  OK — corte por duração estimada funcionou", flush=True)
+        print("  OK: corte por duração estimada funcionou", flush=True)
         # Cancela para não pagar a síntese inteira de um teste de contagem.
         client.post(f"/api/jobs/{job_id2}/cancel")
 
     print(
-        f"\nOK — features novas validadas de ponta a ponta com o motor real em "
+        f"\nOK: features novas validadas de ponta a ponta com o motor real em "
         f"{time.monotonic()-t0:.1f}s.",
         flush=True,
     )

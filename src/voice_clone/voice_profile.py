@@ -1,8 +1,8 @@
-"""Módulo voice_profile — registro de vozes com consentimento (Task 4).
+"""Módulo voice_profile, registro de vozes com consentimento (Task 4).
 
-Regra de domínio central: não existe caminho para sintetizar sobre uma voz sem
-consentimento registrado. O gate `require_consent` fica AQUI, no domínio — não
-na CLI. Abrir a interface não burla a regra.
+Regra de domínio central: não existe caminho para sintetizar com uma voz sem
+consentimento registrado. O gate `require_consent` fica no domínio, não na CLI.
+Abrir a interface não burla a regra.
 
 Consentimento é persistido com timestamp (ISO 8601 UTC) e escopo do uso
 autorizado, alinhado à skill security-and-hardening (dados mínimos, explícitos).
@@ -28,7 +28,7 @@ __all__ = [
 
 
 class ConsentRequiredError(ValidationError):
-    """Voz existe mas não tem consentimento registrado — síntese bloqueada."""
+    """A voz existe, mas não tem consentimento registrado; a síntese fica bloqueada."""
 
 
 # Nomes reservados pelo Windows (não podem ser nomes de arquivo).
@@ -105,7 +105,7 @@ class VoiceStore:
         consent: bool,
         consent_scope: str = "narrar roteiros do próprio dono da voz",
     ) -> VoiceProfile:
-        """Registra uma voz exige consentimento explícito.
+        """Registrar uma voz exige consentimento explícito.
 
         Levanta ValidationError se: consentimento ausente, sem áudios, áudio
         inválido (validado por magic-bytes), ou nome inválido.
@@ -120,7 +120,7 @@ class VoiceStore:
 
         norm_name = validate_voice_name(name)
 
-        # Valida TODOS os áudios por conteúdo ANTES de copiar qualquer coisa.
+        # Valida todos os áudios por conteúdo antes de copiar qualquer coisa.
         validated = [validate_reference_audio(a) for a in audios]
 
         # Cópia idempotente dos áudios de referência para dentro do store.
@@ -154,13 +154,13 @@ class VoiceStore:
     def require_consent(self, name: str) -> VoiceProfile:
         """Gate de consentimento no domínio. Bloqueia síntese sem consentimento.
 
-        É a ÚNICA porta para o motor de síntese: sem passar por aqui, não se
+        É a única porta para o motor de síntese: quem não passa por aqui não
         sintetiza. Falha fechada.
         """
         profile = self.get_voice(name)
         if not profile.consent:
             raise ConsentRequiredError(
-                f"voz '{name}' não tem consentimento registrado — síntese bloqueada"
+                f"voz '{name}' não tem consentimento registrado, síntese bloqueada"
             )
         return profile
 

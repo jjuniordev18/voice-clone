@@ -1,4 +1,4 @@
-"""Validação web E2E com o motor REAL (XTTS-v2) — in-process via TestClient.
+"""Validação web E2E com o motor real (XTTS-v2), in-process via TestClient.
 
  exercita os endpoints HTTP de verdade (lifespan, job em background, polling,
  exportação) sobre a voz já registrada `minha-voz`, sem subir um servidor
@@ -31,7 +31,7 @@ VOCAL_TIMEOUT_S = 300.0  # carga do modelo (~30s) + síntese em CPU (~30-60s/blo
 
 
 def main() -> int:
-    print("=== Voice Clone — validação web (motor real XTTS-v2) ===", flush=True)
+    print("=== Voice Clone: validação web (motor real XTTS-v2) ===", flush=True)
     t0 = time.monotonic()
 
     with TestClient(web.app) as client:  # dispara o lifespan (warmup em background)
@@ -109,7 +109,7 @@ def main() -> int:
         )
 
     print(
-        f"\nOK — app web validado de ponta a ponta com o motor real em "
+        f"\nOK: app web validado de ponta a ponta com o motor real em "
         f"{time.monotonic()-t0:.1f}s.",
         flush=True,
     )

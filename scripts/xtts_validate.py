@@ -1,6 +1,6 @@
 """Validação do motor XTTS-v2: carrega o modelo e gera fala real (pt-BR).
 
-Etapa 1 (deste script): só CARREGAR o modelo, provando que ele roda nesta
+Etapa 1 (deste script): só carregar o modelo, provando que ele roda nesta
 stack (torch CPU + torchaudio + transformers 4.57 + torchcodec). O download
 ~1.8GB acontece na 1ª execução e fica em cache.
 

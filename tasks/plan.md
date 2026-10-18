@@ -35,26 +35,26 @@ rate limit) é a fundação, não uma camada posterior.
   - Files: `pyproject.toml`, `src/voice_clone/__init__.py`, `.gitignore`
   - Deps: None | Scope: S
 
-- [ ] **Task 2:** Módulo `security` — erros, validação de caminho, magic-bytes de áudio
+- [ ] **Task 2:** Módulo `security`: erros, validação de caminho, magic-bytes de áudio
   - Acceptance: `ValidationError` tipada; `validate_path_out` impede traversal;
-    `validate_reference_audio` rejeita tipo/tamanho inválidos **sem confiar na extensão**
-  - Verify: `pytest tests/test_security.py` — inclui abuse cases
+    `validate_reference_audio` rejeita tipo/tamanho inválidos sem confiar na extensão
+  - Verify: `pytest tests/test_security.py`, inclui abuse cases
     (path traversal, arquivo 10GB simulado, extensão falsa)
   - Files: `src/voice_clone/security.py`, `tests/test_security.py`
   - Deps: Task 1 | Scope: M
 
-- [ ] **Task 3:** Módulo `security` — rate limit por voz + validação de roteiro
+- [ ] **Task 3:** Módulo `security`: rate limit por voz + validação de roteiro
   - Acceptance: rate limit falha fechada por voz (janela/min); `validate_script`
     limita tamanho e trata como dado (não template)
-  - Verify: `pytest tests/test_security.py` — teste de exceder rate limit,
+  - Verify: `pytest tests/test_security.py`, teste de exceder rate limit,
     roteiro gigante rejeitado
   - Files: `src/voice_clone/security.py`, `tests/test_security.py`
   - Deps: Task 2 | Scope: S
 
-- [ ] **Task 4:** Módulo `voice-profile` — registro com consentimento
+- [ ] **Task 4:** Módulo `voice-profile`: registro com consentimento
   - Acceptance: `add_voice(name, audios, consent)` persiste perfil + consentimento
     com timestamp/escopo; `get_voice` retorna `ConsentRequired` se faltar
-  - Verify: `pytest tests/test_voice_profile.py` — inclui "sem consentimento →
+  - Verify: `pytest tests/test_voice_profile.py`, inclui "sem consentimento →
     recusa"
   - Files: `src/voice_clone/voice_profile.py`, `tests/test_voice_profile.py`
   - Deps: Task 3 | Scope: M
@@ -67,7 +67,7 @@ rate limit) é a fundação, não uma camada posterior.
 - [ ] **Task 5:** Protocolo `Synthesizer` + fake para testes
   - Acceptance: dataclass/Protocol `Synthesizer.synthesize(text, voice) -> Audio`;
     `FakeSynthesizer` grava silêncio determinístico (sem ML)
-  - Verify: `pytest` — narração já testável sem modelo
+  - Verify: `pytest`, narração já testável sem modelo
   - Files: `src/voice_clone/synthesis.py`, `tests/test_synthesis.py`
   - Deps: Task 4 | Scope: S
 
@@ -79,17 +79,17 @@ rate limit) é a fundação, não uma camada posterior.
   - Files: `src/voice_clone/synthesis.py`, `tests/test_synthesis.py`
   - Deps: Task 5 | Scope: M
 
-- [ ] **Task 7:** Módulo `narration` — fila com retomada
+- [ ] **Task 7:** Módulo `narration`: fila com retomada
   - Acceptance: divide roteiro em blocos (parágrafos), narra em ordem, grava
-    manifest; roteiros prontos **não** reprocessados na 2ª execução
-  - Verify: `pytest tests/test_narration.py` — teste de retomada idempotente
+    manifest; roteiros prontos não são reprocessados na 2ª execução
+  - Verify: `pytest tests/test_narration.py`, teste de retomada idempotente
   - Files: `src/voice_clone/narration.py`, `tests/test_narration.py`
   - Deps: Task 5 | Scope: M
 
-- [ ] **Task 8:** Módulo `export` — wav/mp3 + SRT sincronizado + proveniência
+- [ ] **Task 8:** Módulo `export`: wav/mp3 + SRT sincronizado + proveniência
   - Acceptance: concatena blocos, emite `.wav`/`.mp3`, gera `.srt` com timestamps
     reais; grava marca de proveniência (voz + timestamp + "sintético")
-  - Verify: `pytest tests/test_export.py` — SRT parseável, marca presente,
+  - Verify: `pytest tests/test_export.py`, SRT parseável, marca presente,
     duração coerente
   - Files: `src/voice_clone/export.py`, `tests/test_export.py`
   - Deps: Task 7 | Scope: M
@@ -100,7 +100,7 @@ rate limit) é a fundação, não uma camada posterior.
 
 ### Phase 3: CLI + prosódia + polish
 
-- [ ] **Task 9:** CLI — `voice add` e `narrate`
+- [ ] **Task 9:** CLI, comandos `voice add` e `narrate`
   - Acceptance: `voice-clone voice add` exige consentimento; `narrate` valida
     tudo pela fronteira e usa fila; erros legíveis (exit code != 0)
   - Verify: `pytest tests/test_cli.py` (CliRunner) + smoke manual
@@ -109,7 +109,7 @@ rate limit) é a fundação, não uma camada posterior.
 
 - [ ] **Task 10:** Controles de prosódia (velocidade, pausa entre parágrafos)
   - Acceptance: flags `--speed`, `--paragraph-pause` aplicadas no export
-  - Verify: `pytest tests/test_export.py` — duração muda conforme esperado
+  - Verify: `pytest tests/test_export.py`, duração muda conforme esperado
   - Files: `src/voice_clone/export.py`, `src/voice_clone/cli.py`
   - Deps: Task 8 | Scope: S
 
@@ -130,7 +130,7 @@ rate limit) é a fundação, não uma camada posterior.
 |------|--------|------------|
 | XTTS-v2 muito lento em CPU | Med | Fatiar em blocos + fila retomável; motor atrás de protocolo p/ trocar |
 | Modelo de ~2GB na 1ª execução | Med | Cache único, mensagem clara, doc; `FakeSynthesizer` mantém dev/teste sem ML |
-| `coqui-ai/TTS` instável em Win/3.12 | Alto | Testar instalação **antes** do Task 6; fallback: adaptador outro motor |
+| `coqui-ai/TTS` instável em Win/3.12 | Alto | Testar instalação antes do Task 6; fallback: adaptador outro motor |
 | Sem GPU = sem heavy testes em CI | Baixo | Testes unitários cobrem contrato; heavy é opt-in local |
 | Consentimento burlado por caminho alternativo | Alto | Gate no domínio (`voice_profile`/`synthesis`), não na CLI; teste de abuso |
 

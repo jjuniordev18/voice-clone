@@ -1,6 +1,6 @@
 """Smoke test extremo-a-extremo do pipeline (sem ML, com FakeSynthesizer).
 
-Compõe TODOS os módulos num fluxo só, como a CLI fará:
+Compõe todos os módulos num fluxo só, como a CLI fará:
   1. voice_profile.add_voice  (consentimento + áudio de referência)
   2. narration.NarrationQueue (fila retomável → blocos WAV)
   3. export.export_narration  (wav + mp3 + srt + proveniência)
@@ -77,7 +77,7 @@ def main() -> int:
     assert [b.index for b in blocks2] == [b.index for b in blocks]
     print("[4] 2a execucao reaproveitou os blocos (idempotente) OK")
 
-    print("\nSMOKE OK — pipeline composto funcionando sem ML.")
+    print("\nSMOKE OK: pipeline composto funcionando sem ML.")
     return 0
 
 

@@ -1,4 +1,4 @@
-"""Testes do módulo export — wav/mp3 + SRT + proveniência (Task 8).
+"""Testes do módulo export, wav/mp3 + SRT + proveniência (Task 8).
 
 Propriedades testáveis:
 - timestamps SRT corretos (função pura, sem áudio)
@@ -108,7 +108,7 @@ class TestExportNarration:
         assert "sint" in prov["label"].lower()
 
     def test_proveniencia_exige_voice_name(self, tmp_path: Path) -> None:
-        # Sem voz de origem, a marca de proveniência não tem sentido — recusa.
+        # Sem voz de origem, a marca de proveniência não tem sentido e recusa.
         blocks = [_make_block(tmp_path / "in", 0, "Um.", 300)]
         with pytest.raises(Exception):  # noqa: B017
             export_narration(blocks, tmp_path / "out", voice_name="")

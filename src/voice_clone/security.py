@@ -1,9 +1,9 @@
-"""Módulo security — validação de fronteira, erros tipados, rate limit.
+"""Módulo security, validação de fronteira, erros tipados, rate limit.
 
 Princípio (AGENTS.md / spec): todo input de arquivo/caminho do usuário passa
-por aqui ANTES de tocar o domínio. Detecta formato por CONTEÚDO (magic-bytes),
+por aqui antes de tocar o domínio. Detecta formato por conteúdo (magic-bytes),
 nunca por extensão. Falha fechada: valor não reconhecido vira ValidationError,
-nunca é tratado como seguro por omissão.
+e nada é assumido como seguro por omissão.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ __all__ = [
 class ValidationError(Exception):
     """Erro de domínio para input inválido na fronteira.
 
-    Nunca retorna None nem 'ignora' — sempre sinaliza com esta exceção.
+    Quem valida sempre sinaliza com esta exceção, sem retornar None nem
+    silenciar o caso.
     """
 
 
@@ -87,7 +88,7 @@ _MAX_REFERENCE_BYTES = 50 * 1024 * 1024  # 50MB
 def validate_reference_audio(
     path: Path, *, max_bytes: int = _MAX_REFERENCE_BYTES
 ) -> ReferenceAudio:
-    """Valida áudio de referência na fronteira por CONTEÚDO, não extensão.
+    """Valida áudio de referência na fronteira por conteúdo, não por extensão.
 
     Levanta ValidationError para: inexistente, vazio, diretório, acima do
     limite, ou conteúdo que não é áudio reconhecido.
@@ -132,7 +133,7 @@ def validate_reference_audio(
 def validate_path_out(path: Path | str, *, base: Path) -> Path:
     """Resolve um caminho de saída e garante que permanece dentro de `base`.
 
-    Bloqueia traversal (`..`) e absolutos fora do base. Retorna o Path
+    Bloqueia traversal (`..`) e absolutos fora da base. Retorna o Path
     resolvido. Falha fechada com ValidationError.
     """
     base_resolved = base.expanduser().resolve()
@@ -157,14 +158,14 @@ def validate_path_out(path: Path | str, *, base: Path) -> Path:
 
 
 # ------------------------------------------------------------------ Roteiro
-_MAX_SCRIPT_CHARS = 2_000_000  # 2M caracteres — limite contra input gigante
+_MAX_SCRIPT_CHARS = 2_000_000  # 2M caracteres, limite contra input gigante
 
 
 def validate_script(text: str, *, max_chars: int = _MAX_SCRIPT_CHARS) -> str:
-    """Valida roteiro de texto. Trata como DADO, nunca como template/eval.
+    """Valida roteiro de texto. Trata como dado, nunca como template/eval.
 
-    Aceita apenas str; limita tamanho. Rodeiros gigantes são rejeitados
-    cedo, antes de consumir memória de síntese.
+    Aceita apenas str e limita tamanho. Roteiros gigantes são rejeitados cedo,
+    antes de consumir memória de síntese.
     """
     if not isinstance(text, str):
         raise ValidationError("roteiro deve ser texto (str)")
@@ -179,19 +180,19 @@ def validate_script(text: str, *, max_chars: int = _MAX_SCRIPT_CHARS) -> str:
 
 # ------------------------------------------------------------------ Rate limit
 class VoiceRateLimiter:
-    """Rate limit em janela deslizante por voz. Falha FECHADA.
+    """Rate limit em janela deslizante por voz. Falha fechada.
 
     Persistência opcional em disco (`state_path`): num CLI one-shot que reinicia
-    a cada execução, um limitador só-em-memória nunca acumularia — seria um no-op
-    disfarçado de controle. Com `state_path`, os timestamps sobrevivem entre
-    invocações.
+    a cada execução, um limitador só-em-memória nunca acumularia, virando um
+    no-op disfarçado de controle. Com `state_path`, os timestamps sobrevivem
+    entre invocações.
 
     Relógio: por padrão usa `time.monotonic()` (ordenação estável dentro de um
     processo). Ao persistir, os timestamps são gravados como relógio de parede
-    (`time.time()`) porque monotonic não é comparável entre processos.
+    (`time.time()`) porque o monotonic não é comparável entre processos.
 
-    Falha fechada no check. Estado corrompido em disco reseta a janela (não
-    trava o usuário), mas novos eventos continuam sendo contados.
+    Estado corrompido em disco reseta a janela em vez de travar o usuário, mas
+    novos eventos ainda são contados.
     """
 
     def __init__(

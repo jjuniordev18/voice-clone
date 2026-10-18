@@ -1,4 +1,4 @@
-"""Testes da CLI (Task 9) — comandos `voice add` e `narrate`.
+"""Testes da CLI (Task 9), comandos `voice add` e `narrate`.
 
 Usa CliRunner do typer. `--engine fake` permite testar o fluxo completo sem ML.
 Foco: consentimento obrigatório, validação na fronteira, exit code != 0 em erro.

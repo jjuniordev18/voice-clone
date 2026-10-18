@@ -1,14 +1,14 @@
-"""Módulo narration — fila de narração com retomada (Task 7).
+"""Módulo narration, fila de narração com retomada (Task 7).
 
 Divide o roteiro em blocos (parágrafos), narra em ordem, e persiste o progresso
 num manifest (`out/.manifest.json`) + um WAV por bloco. Garante:
 
 - **Idempotência:** blocos já prontos não são re-narrados na 2ª execução.
 - **Retomada:** falha parcial retoma do ponto exato da falha.
-- **Fingerprint:** se o script ou a voz mudam, a fila é invalidada — nunca se
-  mistura áudio de roteiros/vozes diferentes.
+- **Fingerprint:** se o script ou a voz mudam, a fila é invalidada, então nunca
+  se mistura áudio de roteiros ou vozes diferentes.
 
-O manifest é gravado APÓS cada bloco (crash safety): se cair no meio, o que
+O manifest é gravado após cada bloco (crash safety): se cair no meio, o que
 já terminou fica registrado.
 """
 
@@ -38,8 +38,8 @@ __all__ = [
 
 _MANIFEST_NAME = ".manifest.json"
 
-# Medido no motor REAL (XTTS-v2, voz "minha-voz", pt-BR): 186 caracteres
-# produziram 23,99 s de áudio ≈ 7,75 chars/s. É uma ESTIMATIVA para o corte
+# Medido no motor real (XTTS-v2, voz "minha-voz", pt-BR): 186 caracteres
+# produziram 23,99 s de áudio ≈ 7,75 chars/s. É uma estimativa para o corte
 # por tempo; a duração final depende da voz, do texto e da velocidade aplicada
 # na exportação (que acontece depois do corte).
 CHARS_PER_SECOND = 7.75
@@ -53,7 +53,7 @@ class NarrationControl(Protocol):
     """Gancho chamado antes de narrar cada bloco.
 
     Pode bloquear (pausa) e/ou levantar `NarrationCancelledError` (cancelamento).
-    O domínio não conhece threads — a camada web implementa isso.
+    O domínio não conhece threads; isso fica com a camada web.
     """
 
     def before_block(self, index: int) -> None: ...
@@ -76,8 +76,8 @@ def sanitize_for_tts(text: str) -> str:
     t = re.sub(r"\s+([,.!?;:])", r"\1", t)  # sem espaço antes da pontuação
     # Colapsa pontuação repetida que o saneamento acima pode criar: num texto
     # como "gritavam, ...brandindo", os "..." viram vírgula ao lado da vírgula
-    # já existente e resultavam em ",,". Só repete caractere — nunca insere
-    # espaço, então vírgula decimal ("3,14") continua intacta.
+    # já existente e resultavam em ",,". Só repete caractere e nunca insere
+    # espaço, então a vírgula decimal ("3,14") continua intacta.
     t = re.sub(r"([,;:])\1+", r"\1", t)
     return t.strip()
 
@@ -140,9 +140,9 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
     """Extrai o trecho curto da pré-escuta de tom/velocidade.
 
     A síntese em CPU custa ~0,5 s por caractere, então narrar o roteiro inteiro
-    só para ouvir o tom não é viável. Levamos a PRIMEIRA FRASE, cortada em
-    palavra inteira no limite de `max_chars` e saneada pelo MESMO caminho da
-    narração real — o que o usuário ouve é exatamente o que a narração
+    só para ouvir o tom não é viável. Levamos a primeira frase, cortada em
+    palavra inteira no limite de `max_chars` e saneada pelo mesmo caminho da
+    narração real, então o que o usuário ouve é exatamente o que a narração
     produziria neste trecho (inclusive a pontuação saneada).
     """
     normalized = script.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -150,7 +150,7 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
         return ""
 
     first_paragraph = re.split(r"\n\s*\n", normalized)[0].strip()
-    # Saneia ANTES de dividir em frases: com as reticências ainda no texto,
+    # Saneia antes de dividir em frases: com as reticências ainda no texto,
     # "Olá... tudo bem?" seria cortado em "Olá,", enquanto a narração real (que
     # saneia o parágrafo inteiro) falaria "Olá, tudo bem?". Saneado antes, as
     # duas enxergam a mesma frase.
@@ -161,7 +161,7 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
     if len(candidate) > max(1, max_chars):
         cut = candidate[: max(1, max_chars)]
         # Corta em palavra inteira: um corte no meio deixa o resto "mudo" e soa
-        # truncado — ruim justamente numa pré-escuta que serve para julgar.
+        # truncado, ruim justamente numa pré-escuta que serve para julgar.
         candidate = cut.rsplit(" ", 1)[0] if " " in cut else cut
 
     return candidate
@@ -170,7 +170,7 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
 def script_fingerprint(
     script: str, voice_name: str, *, split_target_seconds: int = 0
 ) -> str:
-    """Hash determinístico de (script, voz, corte) — invalida fila se mudar."""
+    """Hash determinístico de (script, voz, corte) que invalida a fila se mudar."""
     payload = f"{voice_name}\n{split_target_seconds}\n{script}".encode()
     return hashlib.sha256(payload).hexdigest()
 
@@ -188,7 +188,7 @@ class BlockResult:
 class NarrationQueue:
     """Fila de narração retomável sobre um diretório de saída.
 
-    Não conhece exportação (wav/mp3 final, SRT, proveniência) — isso fica em
+    Não conhece exportação (wav/mp3 final, SRT, proveniência); isso fica em
     `export.py` (Task 8). Aqui o foco é: dividir, narrar, persistir, retomar.
     """
 
@@ -254,11 +254,11 @@ class NarrationQueue:
         split_target_seconds: int = 0,
         control: NarrationControl | None = None,
     ) -> list[BlockResult]:
-        """Narrá o roteiro em blocos, retomando o que já estava pronto.
+        """Narrar o roteiro em blocos, retomando o que já estava pronto.
 
         `split_target_seconds` controla o corte (0 = por parágrafo; 60/120 =
         ~1/2 minuto por bloco). `control`, se fornecido, é consultado antes de
-        cada bloco — pode bloquear (pausa) ou levantar `NarrationCancelledError`.
+        cada bloco e pode bloquear (pausa) ou levantar `NarrationCancelledError`.
 
         Valida o script na fronteira. Grava um WAV por bloco e o manifest a
         cada bloco concluído. Retorna os resultados em ordem de índice.
@@ -271,7 +271,7 @@ class NarrationQueue:
 
         manifest = self._load_manifest(fingerprint)
         if manifest is None:
-            # Fila nova ou invalidada (script/voz mudou) — limpa resíduo antigo.
+            # Fila nova ou invalidada (script/voz mudou): limpa resíduo antigo.
             self._clear_stale_blocks()
             manifest = self._fresh_manifest(fingerprint, voice_name, len(blocks))
         else:
@@ -299,7 +299,7 @@ class NarrationQueue:
                 )
                 continue
 
-            # Gancho de pausa/cancelamento ANTES de narrar este bloco.
+            # Gancho de pausa/cancelamento antes de narrar este bloco.
             if control is not None:
                 control.before_block(index)
 
@@ -328,7 +328,7 @@ class NarrationQueue:
         return results
 
     def drop_block(self, index: int) -> None:
-        """Invalida UM bloco (apaga WAV + entrada do manifest) para re-narrá-lo.
+        """Invalida um bloco (apaga WAV + entrada do manifest) para re-narrá-lo.
 
         Usado pela interface para refazer só um bloco. A próxima chamada a
         `narrate` com o mesmo script/voz re-narrará apenas este bloco.
