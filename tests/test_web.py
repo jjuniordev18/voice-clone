@@ -1,8 +1,9 @@
-"""Testes da camada web — FastAPI sobre o domínio já testado.
+"""Testes da camada web, FastAPI sobre o domínio já testado.
 
 Usa `TestClient` com o motor `fake` (sem ML) para exercitar a fronteira HTTP:
+
 - upload validado por magic-bytes na fronteira;
-- consentimento re-aplicado no DOMÍNIO (não confia no form);
+- consentimento re-aplicado no domínio, sem confiar no form;
 - rate limit por voz;
 - narração em background + polling de progresso;
 - proveniência marcando áudio como sintético.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -214,7 +216,7 @@ class TestFilesSeguranca:
 
 
 class _GateSynth:
-    """FakeSynthesizer que bloqueia numa `Event` — permite controlar o timing.
+    """FakeSynthesizer que bloqueia numa `Event`, o que permite controlar o timing.
 
     Satisfaz o Protocol `Synthesizer`. `entered` sinaliza que a síntese começou;
     `gate.set()` libera. Usado para testar cancelar/pausar de forma determinística.
@@ -314,7 +316,7 @@ class TestCancelamentoPausaWeb:
     """Testes determinísticos de cancelar/pausar usando um sintetizador gated.
 
     O `_GateSynth` bloqueia a síntese do bloco numa `Event`, então o teste
-    controla exatamente quando o worker avança — sem depender de corrida.
+    controla exatamente quando o worker avança, sem depender de corrida.
     """
 
     def _gated(
@@ -584,6 +586,149 @@ class TestHistorico:
         assert fresh.get_job("quebrado") is None
 
 
+class TestHistoricoRecuperado:
+    """Jobs anteriores à persistência: recuperados do sidecar de proveniência.
+
+    O sidecar registra fatos reais da síntese (voz, tom, velocidade, data,
+    blocos e duração), então relê-los recupera dado em vez de inventar. O que
+    ele não registra (roteiro e corte por duração) segue desconhecido.
+    """
+
+    def test_recupera_job_antigo_do_sidecar(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out_root = tmp_path / "out" / "web"
+        job_dir = out_root / "antigo"
+        job_dir.mkdir(parents=True)
+        (job_dir / "narracao.wav").write_bytes(b"RIFF")
+        (job_dir / "narracao.provenance.json").write_text(
+            json.dumps(
+                {
+                    "voice_name": "eu",
+                    "synthetic": True,
+                    "timestamp": "2026-10-17T21:37:43+00:00",
+                    "duration_ms": 37125,
+                    "block_count": 2,
+                    "speed": 1.25,
+                    "tone": "calmo",
+                    "paragraph_pause_ms": 300,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(web, "_OUT_ROOT", out_root)
+        monkeypatch.setattr(web, "_DEFAULT_DATA_DIR", tmp_path / "vozes")
+
+        fresh = web._AppState()
+        assert web._restore_history_from_provenance(fresh) == 1
+
+        job = fresh.get_job("antigo")
+        assert job is not None
+        assert job.status == "done"
+        assert job.voice == "eu"
+        assert job.tone == "calmo"
+        assert job.speed == 1.25
+        assert job.paragraph_pause == 300
+        assert job.total_blocks == 2
+        assert job.completed_blocks == 2
+        assert job.result is not None
+        assert job.result["mp3"] == "/api/files/antigo/mp3"
+        assert job.result["duration_ms"] == 37125
+        assert job.started_at == pytest.approx(
+            datetime.fromisoformat("2026-10-17T21:37:43+00:00").timestamp()
+        )
+        # Roteiro e corte por duração não estão no sidecar: ficam desconhecidos
+        # e a flag marca o registro como parcial, sem virar "vazio" fingido.
+        assert job.script == ""
+        assert job.block_seconds == 0
+        assert job.recovered is True
+
+    def test_nao_duplica_job_que_ja_tem_meta(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # O histórico normal tem precedência: o mesmo job não pode aparecer
+        # duas vezes nem perder o script que o meta registra de verdade.
+        out_root = tmp_path / "out" / "web"
+        job_dir = out_root / "com-meta"
+        job_dir.mkdir(parents=True)
+        (job_dir / "narracao.wav").write_bytes(b"RIFF")
+        (job_dir / "narracao.provenance.json").write_text(
+            json.dumps({"voice_name": "eu", "tone": "calmo"}), encoding="utf-8"
+        )
+        (job_dir / "job.meta.json").write_text(
+            json.dumps(
+                {
+                    "id": "com-meta",
+                    "kind": "narrate",
+                    "voice": "eu",
+                    "script": "Texto real.",
+                    "result": {"mp3": "/api/files/com-meta/mp3"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(web, "_OUT_ROOT", out_root)
+        monkeypatch.setattr(web, "_DEFAULT_DATA_DIR", tmp_path / "vozes")
+
+        fresh = web._AppState()
+        assert web._restore_history(fresh) == 1
+        assert web._restore_history_from_provenance(fresh) == 0
+
+        job = fresh.get_job("com-meta")
+        assert job is not None
+        assert job.script == "Texto real."
+        assert job.recovered is False
+
+    def test_sidecar_incompleto_ou_corrompido_ignorado(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Fail closed: sem áudio não há o que tocar; sem JSON válido ou sem voz
+        # identificada não há como reconstruir. Nada disso quebra o startup.
+        out_root = tmp_path / "out" / "web"
+
+        sem_wav = out_root / "sem-wav"
+        sem_wav.mkdir(parents=True)
+        (sem_wav / "narracao.provenance.json").write_text(
+            json.dumps({"voice_name": "eu"}), encoding="utf-8"
+        )
+
+        corrompido = out_root / "corrompido"
+        corrompido.mkdir(parents=True)
+        (corrompido / "narracao.wav").write_bytes(b"RIFF")
+        (corrompido / "narracao.provenance.json").write_text(
+            "{nao é json", encoding="utf-8"
+        )
+
+        sem_voz = out_root / "sem-voz"
+        sem_voz.mkdir(parents=True)
+        (sem_voz / "narracao.wav").write_bytes(b"RIFF")
+        (sem_voz / "narracao.provenance.json").write_text("{}", encoding="utf-8")
+
+        monkeypatch.setattr(web, "_OUT_ROOT", out_root)
+        monkeypatch.setattr(web, "_DEFAULT_DATA_DIR", tmp_path / "vozes")
+
+        fresh = web._AppState()
+        assert web._restore_history_from_provenance(fresh) == 0
+        for job_id in ("sem-wav", "corrompido", "sem-voz"):
+            assert fresh.get_job(job_id) is None
+
+    def test_api_history_expoe_a_flag_recovered(
+        self, client: TestClient, make_wav: Callable[..., Path]
+    ) -> None:
+        # A interface distingue "roteiro vazio" de "roteiro não registrado":
+        # para isso o endpoint precisa expor a flag de registro parcial.
+        _seed_voice(client, make_wav)
+        job_id = client.post(
+            "/api/narrate", json={"voice": "eu", "text": "Olá mundo."}
+        ).json()["job_id"]
+        _wait_for_job(client, job_id)
+
+        jobs = {j["id"]: j for j in client.get("/api/history").json()["jobs"]}
+        assert jobs[job_id]["recovered"] is False
+
+
 class TestPreview:
     """Pré-escuta: mesmo pipeline real, só que com o trecho curto."""
 
@@ -688,7 +833,7 @@ class TestPreview:
         self, client: TestClient, make_wav: Callable[..., Path]
     ) -> None:
         # Pré-escuta é uma síntese real sobre a voz do usuário, então paga o
-        # mesmo rate limit — não é um buraco no limite.
+        # mesmo rate limit: não é um buraco no limite.
         from voice_clone.security import VoiceRateLimiter
 
         _seed_voice(client, make_wav)

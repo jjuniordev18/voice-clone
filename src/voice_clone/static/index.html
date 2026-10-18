@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<!-- Favicon em SVG inline (sem binário no repo) — evita o 404 de /favicon.ico. -->
+<!-- Favicon em SVG inline (sem binário no repo), evita o 404 de /favicon.ico. -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%8A%3C/text%3E%3C/svg%3E" />
-<title>Voice Clone — narre roteiros na sua voz</title>
+<title>Voice Clone: narre roteiros na sua voz</title>
 <style>
   :root{
     --bg:#0b1020; --bg2:#0f1730; --card:#131c36; --card2:#182346;
@@ -158,30 +158,30 @@
 
   <section class="hero">
     <h1>Narre roteiros na sua própria voz</h1>
-    <p>Clonagem local e offline (XTTS-v2, pt-BR). Registre uma voz com consentimento, escreva o roteiro e ouça o resultado. Tudo roda no seu PC — nada sai daqui.</p>
+    <p>Clonagem local e offline (XTTS-v2, pt-BR). Registre uma voz com consentimento, escreva o roteiro e ouça o resultado. Tudo roda no seu PC e nada sai daqui.</p>
   </section>
 
   <div class="grid">
     <!-- ==================== COLUNA 1: VOZ ==================== -->
     <section class="card">
       <h2><span class="step">1</span> Sua voz</h2>
-      <p class="sub">Envie uma amostra de 15–30s de fala clara na voz que deseja clonar.</p>
+      <p class="sub">Envie uma amostra de 15-30s de fala clara na voz que deseja clonar.</p>
 
       <form id="voice-form">
-        <label>Nome da voz</label>
+        <label for="v-name">Nome da voz</label>
         <input type="text" id="v-name" placeholder="ex.: minha-voz" required />
 
-        <label>Áudio de referência</label>
+        <label for="v-file">Áudio de referência</label>
         <div class="drop" id="drop">
           <b>Clique ou arraste</b> um arquivo de áudio aqui<br/>
-          <span style="font-size:12px">WAV · MP3 · FLAC · OGG · OPUS (WhatsApp) · M4A — máx. 50MB</span>
+          <span style="font-size:12px">WAV · MP3 · FLAC · OGG · OPUS (WhatsApp) · M4A, máx. 50MB</span>
           <input type="file" id="v-file" accept="audio/*,.opus,.oga,.ogg,.mp3,.wav,.flac,.m4a,.mp4" hidden />
         </div>
         <div class="files" id="v-file-name">Nenhum arquivo selecionado</div>
 
         <div class="consent">
-          <input type="checkbox" id="v-consent" />
-          <span>Confirmo que <b>tenho permissão</b> para usar esta voz (ela é minha, ou obtive autorização). O app se recusa a operar sem esse consentimento.</span>
+          <input type="checkbox" id="v-consent" aria-labelledby="v-consent-text" />
+          <span id="v-consent-text">Confirmo que <b>tenho permissão</b> para usar esta voz (ela é minha, ou obtive autorização). O app se recusa a operar sem esse consentimento.</span>
         </div>
 
         <button class="btn full" id="v-submit" type="submit">Registrar voz</button>
@@ -196,19 +196,19 @@
       <h2><span class="step">2</span> Narração</h2>
       <p class="sub">Escolha a voz, cole o roteiro e gere o áudio com legenda e proveniência.</p>
 
-      <label>Voz</label>
-      <select id="n-voice"><option value="">— selecione —</option></select>
+      <label for="n-voice">Voz</label>
+      <select id="n-voice"><option value="">selecione uma voz</option></select>
 
-      <label>Roteiro <span style="color:var(--mut);font-weight:400">(parágrafos separados por linha em branco)</span></label>
+      <label for="n-text">Roteiro <span style="color:var(--mut);font-weight:400">(parágrafos separados por linha em branco)</span></label>
       <textarea id="n-text" placeholder="Olá! Esta é uma narração na minha voz…&#10;&#10;Cada parágrafo vira um bloco de áudio."></textarea>
 
       <div style="display:flex;gap:18px">
         <div style="flex:1">
-          <label>Tom</label>
+          <label for="n-tone">Tom</label>
           <select id="n-tone"></select>
         </div>
         <div style="flex:1">
-          <label>Blocos</label>
+          <label for="n-blocks">Blocos</label>
           <select id="n-blocks">
             <option value="0">Por parágrafo</option>
             <option value="60">~1 minuto</option>
@@ -219,18 +219,18 @@
 
       <div style="display:flex;gap:18px">
         <div style="flex:1">
-          <label>Velocidade</label>
+          <label for="n-speed">Velocidade</label>
           <div class="range"><input type="range" id="n-speed" min="0.25" max="4" step="0.05" value="1" /><span class="val" id="n-speed-v">1.00×</span></div>
         </div>
         <div style="flex:1">
-          <label>Pausa (parágrafo)</label>
+          <label for="n-pause">Pausa (parágrafo)</label>
           <div class="range"><input type="range" id="n-pause" min="0" max="2000" step="100" value="0" /><span class="val" id="n-pause-v">0 ms</span></div>
         </div>
       </div>
 
       <div class="pv">
         <button class="btn ghost" id="n-preview" type="button">🔊 Pré-escuta</button>
-        <span class="pv-hint">ouve só a 1ª frase com o tom e a velocidade escolhidos — rápido para experimentar antes de narrar o roteiro todo</span>
+        <span class="pv-hint">ouve só a 1ª frase com o tom e a velocidade escolhidos. Rápido para experimentar antes de narrar o roteiro todo.</span>
       </div>
       <div class="pv-out" id="pv-out" style="display:none">
         <audio id="pv-player" controls></audio>
@@ -257,10 +257,10 @@
           <a class="dl" id="dl-prov" download>⬇ Proveniência</a>
         </div>
         <div id="blocks-wrap" style="display:none">
-          <label style="margin-top:16px">Blocos — ouça cada um e refaça só o que precisar</label>
+          <label style="margin-top:16px">Blocos: ouça cada um e refaça só o que precisar</label>
           <div class="blk-list" id="blk-list"></div>
         </div>
-        <div class="note">⚠️ Áudio <b>sintético</b> — gerado por clonagem de voz, não é gravação real. A marca de proveniência acompanha cada arquivo.</div>
+        <div class="note">⚠️ Áudio <b>sintético</b>: gerado por clonagem de voz, não é gravação real. A marca de proveniência acompanha cada arquivo.</div>
       </div>
     </section>
   </div>
@@ -268,7 +268,7 @@
   <!-- ==================== HISTÓRICO ==================== -->
   <section class="card" style="margin-top:22px">
     <h2><span class="step">↺</span> Histórico</h2>
-    <p class="sub">Narrações concluídas — inclusive as de execuções anteriores. Ficam salvas em
+    <p class="sub">Narrações concluídas, inclusive as de execuções anteriores. Ficam salvas em
       <code>out/web/</code>, então reiniciar o servidor não apaga nada.</p>
     <div class="hist-list" id="hist-list"><div class="empty">Carregando…</div></div>
   </section>
@@ -309,7 +309,7 @@ async function loadVoices(){
     const box=$("voices"), sel=$("n-voice");
     box.innerHTML=""; 
     const keep = sel.value;
-    sel.innerHTML = '<option value="">— selecione —</option>';
+    sel.innerHTML = '<option value="">selecione uma voz</option>';
     if(d.voices.length===0){
       box.innerHTML = '<div class="empty">Nenhuma voz registrada ainda.</div>';
     } else {
@@ -376,7 +376,7 @@ async function loadTones(){
     sel.innerHTML="";
     for(const t of d.tones){
       const o=document.createElement("option");
-      o.value=t.key; o.textContent=t.label+" — "+t.description;
+      o.value=t.key; o.textContent=t.label+": "+t.description;
       sel.appendChild(o);
     }
     if(keep && [...sel.options].some(o=>o.value===keep)) sel.value=keep;
@@ -404,8 +404,8 @@ $("n-submit").addEventListener("click", async ()=>{
 
 // ------------------------------------------------------------ pré-escuta
 // A síntese em CPU custa minutos, então testar 6 tons num roteiro longo é
-// inviável. Pré-escuta narra só a 1ª frase (~20 s) pelo MESMO pipeline real,
-// pelo mesmo pool e com a MESMA validação de consentimento/rate limit.
+// inviável. Pré-escuta narra só a 1ª frase (~20 s) pelo mesmo pipeline real,
+// pelo mesmo pool e com a mesma validação de consentimento/rate limit.
 let previewTimer=null;
 const previewLabel="🔊 Pré-escuta";
 
@@ -422,7 +422,7 @@ async function previewVoice(){
       body:JSON.stringify({voice,text,speed:parseFloat(speed.value),tone:$("n-tone").value})});
     const d=await r.json();
     if(!r.ok) throw new Error(d.detail||"falha na pré-escuta");
-    // Mostra EXATAMENTE o que vai ser falado (já saneado no servidor).
+    // Mostra exatamente o que vai ser falado (já saneado no servidor).
     $("pv-text").textContent="“"+d.text+"”";
     pollPreview(d.job_id);
   }catch(err){ toast(err.message,"err"); btn.disabled=false; btn.textContent=previewLabel; }
@@ -563,7 +563,7 @@ async function loadHistory(){
   try{
     const d=await (await fetch("/api/history")).json();
     if(!d.jobs.length){
-      box.innerHTML='<div class="empty">Nenhuma narração ainda — gere a primeira acima.</div>';
+      box.innerHTML='<div class="empty">Nenhuma narração ainda. Gere a primeira acima.</div>';
       return;
     }
     box.innerHTML="";
@@ -575,7 +575,11 @@ async function loadHistory(){
 
       const row=document.createElement("div"); row.className="hrow";
       const tx=document.createElement("div"); tx.className="tx";
-      const b=document.createElement("b"); b.textContent=h.excerpt || "(roteiro vazio)";
+      const b=document.createElement("b");
+      // Job recuperado do sidecar não tem o roteiro original: não dá para
+      // mostrar texto, então dizemos isso em vez de sugerir roteiro vazio.
+      b.textContent = h.excerpt ||
+        (h.recovered ? "(roteiro não registrado neste job)" : "(roteiro vazio)");
       const s=document.createElement("span"); s.textContent=meta;
       tx.append(b,s);
 

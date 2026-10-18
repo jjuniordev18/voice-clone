@@ -1,10 +1,10 @@
-"""Módulo web — interface local estilo SaaS sobre o domínio já testado.
+"""Módulo web, interface local estilo SaaS sobre o domínio já testado.
 
 FastAPI + uma página HTML polida (servida de `static/index.html`). Reaproveita
-INTEIRO o domínio validado em vez de reimplementá-lo:
+o domínio validado inteiro em vez de reimplementá-lo:
 
-- gate de consentimento no DOMÍNIO (`VoiceStore.require_consent`) — re-aplicado
-  aqui, não só escondido no form;
+- gate de consentimento no domínio (`VoiceStore.require_consent`), re-aplicado
+  aqui e não só escondido no form;
 - validação por magic-bytes (`validate_reference_audio`) no upload;
 - rate limit persistente (`VoiceRateLimiter`);
 - fila retomável (`NarrationQueue`) + exportação wav/mp3/SRT/proveniência;
@@ -12,7 +12,7 @@ INTEIRO o domínio validado em vez de reimplementá-lo:
   para testar a interface sem carregar o modelo).
 
 A síntese em CPU demora minutos, então roda numa thread de fundo. O browser
-PERIODICAMENTE consulta `/api/jobs/{id}` para acompanhar o progresso — nada de
+consulta periodicamente `/api/jobs/{id}` para acompanhar o progresso, em vez de
 travar uma requisição HTTP por minutos.
 
 Segurança da fronteira: consentimento, rate limit e validação são re-executados
@@ -31,6 +31,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from queue import Queue
 from typing import Any, Literal
@@ -72,13 +73,13 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # casa com o limite de validate_reference_
 _MIN_SPEED, _MAX_SPEED = 0.25, 4.0
 
 # Tamanho da pré-escuta. ~160 caracteres ≈ 20 s de fala (7,75 chars/s medidos no
-# motor real) — o suficiente para julgar tom e velocidade, curto o bastante para
+# motor real), o suficiente para julgar tom e velocidade e curto o bastante para
 # não custar minutos de CPU a cada experimento.
 _PREVIEW_MAX_CHARS = 160
 
 
 def _make_synthesizer() -> Synthesizer:
-    """Motor selecionável por env — `fake` permite testar a UI sem ML."""
+    """Motor selecionável por env: `fake` permite testar a UI sem ML."""
     engine = os.environ.get("VOICE_CLONE_ENGINE", "xtts").strip().lower()
     return FakeSynthesizer() if engine == "fake" else XTTSSynthesizer()
 
@@ -108,6 +109,9 @@ class _Job:
     paragraph_pause: int = 0
     tone: str = "neutro"
     block_seconds: int = 0
+    # Jobs recuperados do sidecar de proveniência têm metadado parcial: o texto
+    # do roteiro e o corte por duração não estão gravados lá.
+    recovered: bool = False
     # Controle cooperativo: cancelamento/pausa entre blocos.
     cancel_event: threading.Event = field(default_factory=threading.Event)
     pause_event: threading.Event = field(default_factory=threading.Event)
@@ -122,7 +126,7 @@ class _Job:
 class _ProgressSynth:
     """Proxy que incrementa o progresso do job a cada bloco narrado.
 
-    Satisfaz o Protocol `Synthesizer` — o `NarrationQueue` não percebe a
+    Satisfaz o Protocol `Synthesizer`, então a `NarrationQueue` não percebe a
     contagem; ela acontece por efeito colateral controlado.
     """
 
@@ -151,7 +155,7 @@ class _JobControl:
     """Implementa o Protocol `NarrationControl` para um job.
 
     Chamado pelo domínio antes de narrar cada bloco: pausa (aguarda) ou cancela
-    (levanta `NarrationCancelledError`). A granularidade é entre blocos — não é
+    (levanta `NarrationCancelledError`). A granularidade é entre blocos: não é
     possível interromper uma chamada de síntese no meio.
     """
 
@@ -177,15 +181,14 @@ class _JobControl:
 # Uma tarefa = job + trabalho a executar; `None` é o sentinela de parada.
 #
 # A síntese em CPU satura com poucas narrações simultâneas (cada XTTS usa todos
-# os núcleos), então as tarefas ficam numa fila consumida por um pool LIMITADO —
-# em vez de cada requisição abrir a sua própria thread.
+# os núcleos), então as tarefas ficam numa fila consumida por um pool limitado.
 _Task = tuple[_Job, Callable[[], None]]
 
 _MAX_WORKERS_CAP = 4
 
 
 def _max_workers_from_env() -> int:
-    """Tamanho do pool, restrito a [1, 4] — CPU local não aguenta mais."""
+    """Tamanho do pool, restrito a [1, 4]: a CPU local não aguenta mais."""
     try:
         requested = int(os.environ.get("VOICE_CLONE_MAX_WORKERS", "1"))
     except ValueError:
@@ -203,7 +206,7 @@ def _worker_loop(task_queue: Queue[_Task | None]) -> None:
             job, run = task
             try:
                 run()
-            except Exception:  # pragma: no cover — _run_* já capturam o próprio erro
+            except Exception:  # pragma: no cover (o _run_* já captura o erro)
                 job.status = "error"
                 job.error = "falha inesperada no executor"
         finally:
@@ -260,10 +263,10 @@ _state = _AppState()
 
 
 # ---------------------------------------------------------------- Histórico
-# Os jobs vivem em memória; sem persistência, reiniciar o servidor faz a UI
-# "esquecer" narrações prontas (embora os WAVs continuem em disco). Gravamos um
-# resumo por job e o recarregamos no startup.
+# Cada narração concluída grava um resumo em disco, e o lifespan o recarrega no
+# startup, então o histórico sobrevive a reiniciar o servidor.
 _JOB_META_NAME = "job.meta.json"
+_PROV_NAME = "narracao.provenance.json"
 _HISTORY_LIMIT = 50
 
 
@@ -340,6 +343,76 @@ def _restore_history(state: _AppState) -> int:
     return restored
 
 
+def _restore_history_from_provenance(state: _AppState) -> int:
+    """Recupera jobs antigos que só têm o sidecar de proveniência.
+
+    Jobs criados antes de o histórico existir gravam os fatos da síntese no
+    `narracao.provenance.json` (voz, tom, velocidade, data, blocos e duração),
+    então reler esse sidecar recupera dado real, não inventado. O que o sidecar
+    não registra (o texto do roteiro e o corte por duração) segue desconhecido:
+    o job sai marcado como `recovered` e a interface diz isso na tela.
+    """
+    if not _OUT_ROOT.is_dir():
+        return 0
+    restored = 0
+    for prov_path in _OUT_ROOT.glob(f"*/{_PROV_NAME}"):
+        job_dir = prov_path.parent
+        if (job_dir / _JOB_META_NAME).is_file():
+            continue  # já coberto pelo histórico normal acima
+        job_id = job_dir.name
+        if state.get_job(job_id) is not None:
+            continue
+        if not (job_dir / "narracao.wav").is_file():
+            continue  # sem áudio não há o que tocar nem baixar
+        try:
+            prov = json.loads(prov_path.read_text(encoding="utf-8"))
+            if not isinstance(prov, dict) or not prov.get("voice_name"):
+                continue  # sidecar incompleto: não identifica a voz
+            blocks = int(prov.get("block_count") or 0)
+            tone = str(prov.get("tone") or "neutro")
+            job = _Job(
+                id=job_id,
+                dir=job_dir,
+                kind="narrate",
+                status="done",
+                total_blocks=blocks,
+                completed_blocks=blocks,
+                started_at=_parse_iso_timestamp(str(prov.get("timestamp", ""))),
+                message="concluído (histórico)",
+                voice=str(prov["voice_name"]),
+                script="",
+                speed=float(prov.get("speed", 1.0)),
+                paragraph_pause=int(prov.get("paragraph_pause_ms") or 0),
+                tone=tone,
+                # O sidecar não grava o corte por duração; é a flag `recovered`
+                # que sinaliza que o resto do registro também é parcial.
+                block_seconds=0,
+                recovered=True,
+                result={
+                    "wav": f"/api/files/{job_id}/wav",
+                    "mp3": f"/api/files/{job_id}/mp3",
+                    "srt": f"/api/files/{job_id}/srt",
+                    "provenance": f"/api/files/{job_id}/provenance",
+                    "duration_ms": prov.get("duration_ms"),
+                    "block_count": blocks,
+                    "tone": tone,
+                },
+            )
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            continue  # sidecar corrompido: ignora em vez de quebrar o startup
+        state.restore_job(job)
+        restored += 1
+    return restored
+
+
+def _parse_iso_timestamp(value: str) -> float:
+    """Converte o timestamp ISO do sidecar em epoch; sem data válida, agora."""
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return time.time()
+
+
 # ----------------------------------------------------------------- Startup
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -350,6 +423,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _ensure_vendored_ffmpeg_on_path()
     _OUT_ROOT.mkdir(parents=True, exist_ok=True)
     _restore_history(_state)
+    # Jobs anteriores à persistência: recuperados do sidecar de proveniência.
+    _restore_history_from_provenance(_state)
 
     # Pool limitado: 1 worker por padrão (CPU local satura com uma síntese).
     workers = [
@@ -437,7 +512,7 @@ async def api_add_voice(
     consent: str = Form(...),
     files: list[UploadFile] = File(...),
 ) -> dict[str, Any]:
-    # Consentimento precisa vir explícito ("true"/"on"/"1") — nunca implícito.
+    # Consentimento precisa vir explícito ("true"/"on"/"1"), nunca implícito.
     if consent.strip().lower() not in {"true", "on", "1", "yes"}:
         raise HTTPException(400, "consentimento obrigatório: marque a caixa para registrar a voz")
     if not files:
@@ -447,7 +522,7 @@ async def api_add_voice(
     saved: list[Path] = []
     try:
         for upload in files:
-            # Nome de arquivo saneado (só o basename) — validação é por magic-bytes.
+            # Nome de arquivo saneado (só o basename); a validação é por magic-bytes.
             raw_name = Path(upload.filename or "ref.wav").name
             dest = tmpdir / raw_name
             size = 0
@@ -457,7 +532,7 @@ async def api_add_voice(
                     if size > _MAX_UPLOAD_BYTES:
                         raise HTTPException(400, f"{raw_name} excede o limite de 50MB")
                     fh.write(chunk)
-            # Valida por CONTEÚDO (magic-bytes) na fronteira, antes do domínio.
+            # Valida por conteúdo (magic-bytes) na fronteira, antes do domínio.
             validate_reference_audio(dest)
             saved.append(dest)
 
@@ -487,12 +562,12 @@ def _run_narrate(
     tone: str,
     block_seconds: int,
 ) -> None:
-    """Worker de fundo: narrá e exporta. Nunca deixa erro vazar pra thread."""
+    """Worker de fundo: narrar e exportar. Nunca deixa erro vazar pra thread."""
     try:
         job.status = "running"
         loaded = bool(getattr(_state.synthesizer, "loaded", True))
         job.message = "iniciando" if loaded else "carregando o motor"
-        # Gate de consentimento NO DOMÍNIO, dentro do worker (fonte de verdade).
+        # Gate de consentimento no domínio, dentro do worker (fonte de verdade).
         profile = _state.store.require_consent(voice)
         ref_paths = tuple(
             _state.store.root / profile.name / fname for fname in profile.reference_audios
@@ -538,7 +613,7 @@ def _run_narrate(
         job.status, job.error = "error", str(exc)
     except ValidationError as exc:
         job.status, job.error = "error", str(exc)
-    except Exception as exc:  # pragma: no cover — defesa contra falha inesperada
+    except Exception as exc:  # pragma: no cover (defesa contra falha inesperada)
         job.status, job.error = "error", f"falha inesperada: {exc}"
 
 
@@ -551,7 +626,7 @@ def _read_prov_duration(path: Path) -> int | None:
 
 
 def _run_regenerate_block(job: _Job, index: int) -> None:
-    """Worker de fundo: re-narrá UM bloco (aproveitando os demais) e re-exporta.
+    """Worker de fundo: re-narrar um bloco (aproveitando os demais) e re-exportar.
 
     `drop_block` invalida só o bloco pedido; o manifest reaproveita os demais,
     então a síntese cara acontece apenas para o bloco refeito.
@@ -602,7 +677,7 @@ def _run_regenerate_block(job: _Job, index: int) -> None:
         job.status, job.message = "cancelled", str(exc)
     except (ConsentRequiredError, ValidationError) as exc:
         job.status, job.error = "error", str(exc)
-    except Exception as exc:  # pragma: no cover — defesa contra falha inesperada
+    except Exception as exc:  # pragma: no cover (defesa contra falha inesperada)
         job.status, job.error = "error", f"falha inesperada: {exc}"
     finally:
         job.busy_lock.release()
@@ -611,7 +686,7 @@ def _run_regenerate_block(job: _Job, index: int) -> None:
 @app.post("/api/narrate")
 def api_narrate(payload: NarrateIn) -> dict[str, Any]:
     try:
-        # Validações de fronteira — falha rápida antes de enfileirar.
+        # Validações de fronteira: falha rápida antes de enfileirar.
         text = validate_script(payload.text)
         if not (_MIN_SPEED <= payload.speed <= _MAX_SPEED):
             raise ValidationError(f"velocidade fora de [{_MIN_SPEED}, {_MAX_SPEED}]")
@@ -619,7 +694,7 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
             raise ValidationError("pausa entre parágrafos não pode ser negativa")
         if payload.tone not in TONE_PRESETS:
             raise ValidationError(
-                f"tom desconhecido: {payload.tone!r} — use um de {sorted(TONE_PRESETS)}"
+                f"tom desconhecido: {payload.tone!r}, use um de {sorted(TONE_PRESETS)}"
             )
         if payload.block_seconds < 0 or (
             payload.block_seconds > 0 and payload.block_seconds < 10
@@ -627,7 +702,7 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
             raise ValidationError(
                 "corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos"
             )
-        # Gate de consentimento no DOMÍNIO (não confia no select do browser).
+        # Gate de consentimento no domínio (não confia no select do browser).
         profile = _state.store.require_consent(payload.voice)
         # Rate limit persistente por voz.
         _state.limiter.check_and_record(profile.name)
@@ -655,8 +730,8 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
             block_seconds=payload.block_seconds,
         )
 
-    # Enfileira no POOL limitado — em vez de abrir uma thread por requisição,
-    # N narrações simultâneas disputariam a CPU e todas ficariam mais lentas.
+    # Enfileira no pool limitado: N narrações simultâneas disputariam a CPU e
+    # todas ficariam mais lentas.
     ahead = _state.enqueue(job, _work)
     return {"job_id": job.id, "queue_ahead": ahead}
 
@@ -666,11 +741,10 @@ def api_preview(payload: PreviewIn) -> dict[str, Any]:
     """Pré-escuta curta da 1ª frase, com o tom e a velocidade escolhidos.
 
     A síntese em CPU custa minutos, então experimentar 6 tons num roteiro longo
-    é inviável. Aqui narramos só o começo (~20 s) pelo MESMO pipeline real.
+    é inviável. Aqui narramos só o começo (~20 s) pelo mesmo pipeline real.
 
-    Aplica a MESMA validação da narração — consentimento no domínio, rate limit
-    persistente, tom e velocidade. Texto curto não é desculpa para contornar o
-    gate; só o trecho escolhido muda.
+    Aplica a mesma validação da narração: consentimento no domínio, rate limit
+    persistente, tom e velocidade; só o trecho escolhido muda.
     """
     try:
         text = validate_script(payload.text)
@@ -681,7 +755,7 @@ def api_preview(payload: PreviewIn) -> dict[str, Any]:
             raise ValidationError(f"velocidade fora de [{_MIN_SPEED}, {_MAX_SPEED}]")
         if payload.tone not in TONE_PRESETS:
             raise ValidationError(
-                f"tom desconhecido: {payload.tone!r} — use um de {sorted(TONE_PRESETS)}"
+                f"tom desconhecido: {payload.tone!r}, use um de {sorted(TONE_PRESETS)}"
             )
         # Mesmo gate de consentimento + rate limit da narração real.
         profile = _state.store.require_consent(payload.voice)
@@ -743,7 +817,7 @@ def api_job(job_id: str) -> dict[str, Any]:
 
 @app.get("/api/history")
 def api_history() -> dict[str, Any]:
-    """Narrações concluídas — inclusive as de execuções anteriores.
+    """Narrações concluídas, inclusive as de execuções anteriores.
 
     Os jobs são carregados do disco no startup (`_restore_history`), então o
     histórico sobrevive a reiniciar o servidor. Pré-escutas ficam de fora.
@@ -762,6 +836,7 @@ def api_history() -> dict[str, Any]:
                 "id": j.id,
                 "voice": j.voice,
                 "excerpt": j.script.strip()[:120],
+                "recovered": j.recovered,
                 "tone": j.tone,
                 "block_seconds": j.block_seconds,
                 "block_count": (j.result or {}).get("block_count"),
@@ -818,7 +893,7 @@ def api_job_resume(job_id: str) -> dict[str, Any]:
 
 @app.post("/api/jobs/{job_id}/blocks/{index}/regenerate")
 def api_regenerate_block(job_id: str, index: int) -> dict[str, Any]:
-    """Re-narrá SÓ o bloco `index` (aproveitando os demais) e re-exporta."""
+    """Re-narrar só o bloco `index` (aproveitando os demais) e re-exportar."""
     job = _state.get_job(job_id)
     if job is None:
         raise HTTPException(404, "job não encontrado")
@@ -909,7 +984,7 @@ def api_file(job_id: str, kind: str, index: int | None = None) -> FileResponse:
     if job is None:
         raise HTTPException(404, "job não encontrado")
 
-    # Bloco individual: /api/files/{job_id}/block?index=N — só WAVs de bloco.
+    # Bloco individual: /api/files/{job_id}/block?index=N, só WAVs de bloco.
     if kind == "block":
         if index is None or index < 0 or index >= max(1, job.total_blocks):
             raise HTTPException(404, "bloco inválido")
@@ -918,7 +993,7 @@ def api_file(job_id: str, kind: str, index: int | None = None) -> FileResponse:
             raise HTTPException(404, "bloco ainda não gerado")
         return FileResponse(path, media_type="audio/wav", filename=path.name)
 
-    # Allowlist de nomes — evita qualquer traversal; só serve artefatos conhecidos.
+    # Allowlist de nomes: evita qualquer traversal e só serve artefatos conhecidos.
     if kind not in _KIND_FILES:
         raise HTTPException(404, "tipo de arquivo desconhecido")
     filename, media_type = _KIND_FILES[kind]
@@ -929,7 +1004,7 @@ def api_file(job_id: str, kind: str, index: int | None = None) -> FileResponse:
 
 
 def main() -> None:
-    """Ponto de entrada `voice-clone-web` — sobe o servidor em localhost."""
+    """Ponto de entrada `voice-clone-web`, que sobe o servidor em localhost."""
     host = os.environ.get("VOICE_CLONE_HOST", "127.0.0.1")
     port = int(os.environ.get("VOICE_CLONE_PORT", "8000"))
     uvicorn.run(app, host=host, port=port, log_level="warning")
