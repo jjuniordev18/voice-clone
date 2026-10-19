@@ -77,8 +77,8 @@ def main() -> int:
         result = job["result"]
         dur_ms = result["duration_ms"]
         print(
-            f"[done] blocos={result['block_count']} duração={dur_ms/1000:.1f}s "
-            f"em {time.monotonic()-t0:.1f}s",
+            f"[done] blocos={result['block_count']} duração={dur_ms / 1000:.1f}s "
+            f"em {time.monotonic() - t0:.1f}s",
             flush=True,
         )
 
@@ -110,7 +110,7 @@ def main() -> int:
 
     print(
         f"\nOK: app web validado de ponta a ponta com o motor real em "
-        f"{time.monotonic()-t0:.1f}s.",
+        f"{time.monotonic() - t0:.1f}s.",
         flush=True,
     )
     print(f"Ouça o resultado em: {out_dir / 'narracao.mp3'}", flush=True)

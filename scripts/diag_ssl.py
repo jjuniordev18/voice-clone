@@ -4,6 +4,7 @@ Identifica quem intercepta o TLS (proxy corporativo / antivírus) expondo a
 cadeia de certificados apresentada e comparando com o trust store do Python
 (certifi) e do Windows. Só leitura: não baixa nada e não desativa SSL.
 """
+
 from __future__ import annotations
 
 import os
@@ -36,9 +37,17 @@ def _issuer(cert: dict) -> str:
 
 def main() -> int:
     print("=== variaveis de proxy no ambiente ===")
-    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
-              "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
-              "CURL_CA_BUNDLE"):
+    for k in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+    ):
         v = os.environ.get(k)
         print(f"  {k} = {v!r}" if v else f"  {k} = (ausente)")
 
@@ -74,6 +83,7 @@ def main() -> int:
     print("\n=== trust store do Python (certifi) ===")
     try:
         import certifi
+
         print("  certifi bundle:", certifi.where())
     except Exception as e:
         print("  certifi:", e)
@@ -81,11 +91,18 @@ def main() -> int:
     print("\n=== certificados 'root' suspeitos na loja do Windows ===")
     try:
         import subprocess
+
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-ChildItem Cert:\\LocalMachine\\Root | "
-             "Select-Object Subject, NotAfter | Format-Table -AutoSize | Out-String"],
-            capture_output=True, text=True, timeout=30,
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-ChildItem Cert:\\LocalMachine\\Root | "
+                "Select-Object Subject, NotAfter | Format-Table -AutoSize | Out-String",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         print(out.stdout[:3000])
     except Exception as e:

@@ -32,9 +32,11 @@ class ConsentRequiredError(ValidationError):
 
 
 # Nomes reservados pelo Windows (não podem ser nomes de arquivo).
-_WINDOWS_RESERVED = frozenset({"con", "aux", "nul", "prn"}) | {
-    f"com{i}" for i in range(1, 10)
-} | {f"lpt{i}" for i in range(1, 10)}
+_WINDOWS_RESERVED = (
+    frozenset({"con", "aux", "nul", "prn"})
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
 
 # Forma final permitida: começa com dígito/letra, segue letras/números/hífen.
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -180,6 +182,29 @@ class VoiceStore:
             data = json.loads(json_path.read_text(encoding="utf-8"))
             profiles.append(VoiceProfile(**data))
         return profiles
+
+    def remove_voice(self, name: str) -> VoiceProfile:
+        """Apaga a voz (perfil + amostras) e devolve o que era.
+
+        Falha fechada: o nome passa pela mesma validação das outras portas e os
+        dois alvos são conferidos contra `root` antes de apagar, porque `rmtree`
+        em caminho errado não tem volta. O `.ratelimit.json` fica intacto de
+        propósito: apagar e recriar a voz não pode zerar o limite dela.
+        """
+        profile = self.get_voice(name)  # valida o nome e levanta se não existe
+        audio_dir = self._audio_dir(profile.name)
+        profile_path = self._profile_path(profile.name)
+
+        root = self.root.resolve()
+        for alvo in (audio_dir, profile_path):
+            resolvido = alvo.resolve()
+            if root != resolvido and root not in resolvido.parents:
+                raise ValidationError(f"recusa: {alvo.name} está fora da área de vozes")
+
+        if audio_dir.is_dir():
+            shutil.rmtree(audio_dir, ignore_errors=True)
+        profile_path.unlink(missing_ok=True)
+        return profile
 
     def _write(self, profile: VoiceProfile) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

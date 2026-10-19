@@ -21,6 +21,7 @@ no servidor. O que vem do browser é só intenção; o domínio decide.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -28,8 +29,9 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +43,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from pydub import AudioSegment
+from starlette.background import BackgroundTask
 
 from voice_clone.export import TONE_PRESETS, export_narration
 from voice_clone.narration import (
@@ -58,9 +61,11 @@ from voice_clone.security import (
 )
 from voice_clone.synthesis import (
     FakeSynthesizer,
+    SynthesisTimeoutError,
     Synthesizer,
     XTTSSynthesizer,
     _ensure_vendored_ffmpeg_on_path,
+    format_failure,
 )
 from voice_clone.voice_profile import ConsentRequiredError, VoiceStore
 
@@ -85,6 +90,10 @@ def _make_synthesizer() -> Synthesizer:
 
 
 # --------------------------------------------------------------------- Jobs
+# Estados que encerram o relógio do job (elapsed_seconds deixa de contar).
+_TERMINAL_STATUS = frozenset({"done", "error", "cancelled"})
+
+
 @dataclass
 class _Job:
     """Estado de uma narração em background (polling pelo browser)."""
@@ -93,12 +102,13 @@ class _Job:
     dir: Path
     # `preview` é pré-escuta curta: não entra no histórico nem nos downloads.
     kind: Literal["narrate", "preview"] = "narrate"
-    status: Literal["queued", "running", "paused", "done", "cancelled", "error"] = (
-        "queued"
-    )
+    status: Literal["queued", "running", "paused", "done", "cancelled", "error"] = "queued"
     total_blocks: int = 0
     completed_blocks: int = 0
     started_at: float = field(default_factory=time.time)
+    # Instante do fim. None enquanto roda; sem isso o elapsed nunca para de
+    # contar. Vem do manifesto na restauração.
+    finished_at: float | None = None
     message: str = "na fila"
     result: dict[str, Any] | None = None
     error: str | None = None
@@ -109,6 +119,9 @@ class _Job:
     paragraph_pause: int = 0
     tone: str = "neutro"
     block_seconds: int = 0
+    # Identidade da síntese (voz+texto+tom+velocidade+pausa+corte): igual à de
+    # outro job concluído significa que dá para copiar o áudio já pronto.
+    reuse_key: str | None = None
     # Jobs recuperados do sidecar de proveniência têm metadado parcial: o texto
     # do roteiro e o corte por duração não estão gravados lá.
     recovered: bool = False
@@ -120,7 +133,38 @@ class _Job:
 
     @property
     def elapsed_seconds(self) -> float:
+        """Tempo do job: conta ao vivo enquanto roda, congela ao terminar.
+
+        O manifesto já gravava `finished_at`, mas o cálculo ignorava o campo, e
+        o relógio não parava. Medi um job pronto de 43s respondendo 184s minutos
+        depois, porque `time.time() - started_at` só cresce. O instante do fim é
+        gravado por `__setattr__` na troca de status; congelar tarde não serve,
+        pois calcularia `agora - início` e devolveria o mesmo valor que corria.
+
+        Job terminado sem fim registrado (manifesto antigo) devolve 0,0: a
+        duração é desconhecida, e um número que só cresce piora o registro.
+        """
+        if self.status in _TERMINAL_STATUS:
+            if self.finished_at is None:
+                return 0.0
+            return round(max(0.0, self.finished_at - self.started_at), 1)
         return round(time.time() - self.started_at, 1)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Carimba o fim do job no instante em que o status vira terminal.
+
+        Está aqui e não em cada `job.status = "done"` porque há sete escritas
+        terminais espalhadas nos workers; uma esquecida voltaria a contar.
+        """
+        super().__setattr__(name, value)
+        # Só preenche: um fim vindo do manifesto (restauração) já é o verdadeiro
+        # e é atribuído depois do status no `__init__`.
+        if (
+            name == "status"
+            and value in _TERMINAL_STATUS
+            and self.__dict__.get("finished_at") is None
+        ):
+            super().__setattr__("finished_at", time.time())
 
 
 class _ProgressSynth:
@@ -141,13 +185,9 @@ class _ProgressSynth:
         voice_name: str,
         reference_audios: Sequence[Path],
     ) -> AudioSegment:
-        seg = self._inner.synthesize(
-            text, voice_name=voice_name, reference_audios=reference_audios
-        )
+        seg = self._inner.synthesize(text, voice_name=voice_name, reference_audios=reference_audios)
         self._job.completed_blocks += 1
-        self._job.message = (
-            f"narrando bloco {self._job.completed_blocks}/{self._job.total_blocks}"
-        )
+        self._job.message = f"narrando bloco {self._job.completed_blocks}/{self._job.total_blocks}"
         return seg
 
 
@@ -243,11 +283,7 @@ class _AppState:
         self.task_queue.put((job, run))
         with self.jobs_lock:
             # Quem ocupa o pool (rodando/pausado) também está "na frente".
-            busy = sum(
-                1
-                for j in self.jobs.values()
-                if j.status in {"queued", "running", "paused"}
-            )
+            busy = sum(1 for j in self.jobs.values() if j.status in {"queued", "running", "paused"})
         # `busy` inclui o próprio job (ainda com status "queued").
         ahead = max(0, busy - 1)
         job.message = "na fila" if ahead == 0 else f"na fila ({ahead} na frente)"
@@ -286,7 +322,10 @@ def _write_job_meta(job: _Job) -> None:
         "total_blocks": job.total_blocks,
         "completed_blocks": job.completed_blocks,
         "started_at": job.started_at,
-        "finished_at": time.time(),
+        "reuse_key": job.reuse_key,
+        # Usa o instante congelado do job; sem ele, o tempo do manifesto seria
+        # a hora da gravação e não a da conclusão.
+        "finished_at": job.finished_at or time.time(),
         "duration_ms": (job.result or {}).get("duration_ms"),
         "result": job.result,
     }
@@ -326,7 +365,11 @@ def _restore_history(state: _AppState) -> int:
                 status="done",
                 total_blocks=int(meta.get("total_blocks", 0)),
                 completed_blocks=int(meta.get("completed_blocks", 0)),
+                reuse_key=str(meta["reuse_key"]) if meta.get("reuse_key") else None,
                 started_at=float(meta.get("started_at", time.time())),
+                # O manifesto já tem o fim gravado; sem repassar, o elapsed de
+                # um job antigo sairia como agora - início (semanas).
+                finished_at=float(meta.get("finished_at") or meta.get("started_at") or time.time()),
                 message="concluído (histórico)",
                 result=meta["result"],
                 voice=str(meta.get("voice", "")),
@@ -370,6 +413,7 @@ def _restore_history_from_provenance(state: _AppState) -> int:
                 continue  # sidecar incompleto: não identifica a voz
             blocks = int(prov.get("block_count") or 0)
             tone = str(prov.get("tone") or "neutro")
+            _prov_started = _parse_iso_timestamp(str(prov.get("timestamp", "")))
             job = _Job(
                 id=job_id,
                 dir=job_dir,
@@ -377,7 +421,11 @@ def _restore_history_from_provenance(state: _AppState) -> int:
                 status="done",
                 total_blocks=blocks,
                 completed_blocks=blocks,
-                started_at=_parse_iso_timestamp(str(prov.get("timestamp", ""))),
+                started_at=_prov_started,
+                # O sidecar de proveniência não registra o fim do job. Igualar
+                # ao início devolve 0,0 (duração desconhecida) em vez de deixar
+                # o relógio correr até hoje.
+                finished_at=_prov_started,
                 message="concluído (histórico)",
                 voice=str(prov["voice_name"]),
                 script="",
@@ -506,6 +554,50 @@ def api_list_voices() -> dict[str, Any]:
     return {"voices": out}
 
 
+@app.get("/api/voices/{name}/reference")
+def api_voice_reference(name: str, index: int = 0) -> FileResponse:
+    """Serve um áudio de referência já registrado (para ouvir a voz na UI).
+
+    A amostra é o próprio arquivo que o usuário enviou e que o motor usa, então
+    ouvir aqui é ouvir exatamente o que a clonagem usa como base. O gate de
+    consentimento vale aqui também: voz sem consentimento é 403, e o nome passa
+    pela store (que saneia) em vez de concatenar caminho cru.
+    """
+    # `require_consent` levanta ValidationError (voz não registrada) ou
+    # ConsentRequiredError (registrada mas sem consentimento): as duas viram
+    # erro HTTP aqui, nunca um 500.
+    try:
+        profile = _state.store.require_consent(name)
+    except ConsentRequiredError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    refs = profile.reference_audios
+    if not refs:
+        raise HTTPException(404, "esta voz não tem áudio de referência")
+    if not (0 <= index < len(refs)):
+        raise HTTPException(404, "índice de referência inválido")
+
+    # O nome saneado da profile ancora o caminho: nada de traversal.
+    path = _state.store.root / profile.name / refs[index]
+    if not path.is_file():
+        raise HTTPException(404, "arquivo de referência não encontrado no disco")
+    media = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".aac": "audio/aac",
+        ".webm": "audio/webm",
+        ".weba": "audio/webm",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path, media_type=media, filename=path.name)
+
+
 @app.post("/api/voices")
 async def api_add_voice(
     name: str = Form(...),
@@ -552,6 +644,113 @@ async def api_add_voice(
     }
 
 
+@app.delete("/api/voices/{name}")
+def api_delete_voice(name: str) -> dict[str, Any]:
+    """Apaga a voz registrada (perfil e amostras) e confirma.
+
+    O nome vai pela store, que saneia, e o alvo precisa cair dentro de `root`
+    antes de qualquer apagão. Enquanto houver narração ou pré-escuta daquela voz
+    na fila ou rodando, responde 409: o worker lê as amostras do disco. Varrer e
+    apagar acontece sob `jobs_lock`, então um job novo daquela voz não entra no
+    meio. O contador de rate limit fica: apagar e recriar não pode zerar o limite.
+    """
+    try:
+        profile = _state.store.get_voice(name)
+    except ValidationError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    with _state.jobs_lock:
+        em_uso = any(
+            j.voice == profile.name and j.status not in _TERMINAL_STATUS
+            for j in _state.jobs.values()
+        )
+        if em_uso:
+            raise HTTPException(409, "voz em uso por narração em andamento; aguarde terminar")
+        try:
+            _state.store.remove_voice(profile.name)
+        except ValidationError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    return {"deleted": profile.name}
+
+
+def _reuse_key(
+    text: str,
+    voice: str,
+    tone: str,
+    speed: float,
+    paragraph_pause: int,
+    block_seconds: int,
+) -> str:
+    """Identidade da síntese: o mesmo conjunto gera exatamente o mesmo áudio.
+
+    O texto entra como veio da UI (o saneamento é determinístico e roda
+    depois), então chave igual dá para copiar os arquivos já prontos.
+    """
+    payload = json.dumps(
+        [text, voice, tone, speed, paragraph_pause, block_seconds],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _reuse_copy(job: _Job) -> bool:
+    """Copia para este job a narração idêntica já concluída, se houver.
+
+    Em CPU a síntese é o custo (XTTS ~7,75 chars/s) e a cópia de disco é
+    milissegundos: mesmo texto, voz, tom e velocidade não pagam o motor de
+    novo. Qualquer coisa fora do esperado devolve False e a síntese roda
+    normal — o atalho nunca deixa o job quebrado. A cópia acontece fora do
+    `jobs_lock` (é I/O) e a fonte só é lida, então dá para reaproveitar a
+    mesma narração em paralelo.
+    """
+    if job.kind != "narrate" or not job.reuse_key:
+        return False  # pré-escuta sempre narra: texto curto demais pra casar
+    with _state.jobs_lock:
+        fonte = next(
+            (
+                j
+                for j in _state.jobs.values()
+                if j.id != job.id
+                and j.kind == "narrate"
+                and j.status == "done"
+                and j.reuse_key == job.reuse_key
+                and j.result
+                and (j.dir / "narracao.mp3").is_file()
+                and (j.dir / "narracao.wav").is_file()
+            ),
+            None,
+        )
+    if fonte is None:
+        return False
+    try:
+        if job.cancel_event.is_set():
+            raise NarrationCancelledError("cancelado antes de reaproveitar o áudio")
+        # O `job.meta.json` da fonte não acompanha: este job grava o seu,
+        # com id, datas e a cópia dos próprios URLs de resultado.
+        shutil.copytree(fonte.dir, job.dir, ignore=shutil.ignore_patterns(_JOB_META_NAME))
+    except NarrationCancelledError:
+        raise
+    except Exception:  # fonte apagada no meio, disco cheio, permissão…
+        # Limpa o que ficou pela metade e deixa a síntese normal acontecer.
+        shutil.rmtree(job.dir, ignore_errors=True)
+        return False
+    job.total_blocks = fonte.total_blocks
+    job.completed_blocks = fonte.completed_blocks
+    origem = fonte.result or {}
+    job.result = {
+        "wav": f"/api/files/{job.id}/wav",
+        "mp3": f"/api/files/{job.id}/mp3",
+        "srt": f"/api/files/{job.id}/srt",
+        "provenance": f"/api/files/{job.id}/provenance",
+        "duration_ms": origem.get("duration_ms"),
+        "block_count": origem.get("block_count"),
+        "tone": job.tone,
+    }
+    return True
+
+
 def _run_narrate(
     job: _Job,
     *,
@@ -572,6 +771,13 @@ def _run_narrate(
         ref_paths = tuple(
             _state.store.root / profile.name / fname for fname in profile.reference_audios
         )
+
+        # Mesma síntese já pronta em outro job vira cópia em vez de síntese.
+        if _reuse_copy(job):
+            job.status = "done"
+            job.message = "concluído (reaproveitada)"
+            _write_job_meta(job)
+            return
 
         proxy = _ProgressSynth(_state.synthesizer, job)
         queue = NarrationQueue(out_dir=job.dir / "blocks", synthesizer=proxy)
@@ -609,12 +815,18 @@ def _run_narrate(
         _write_job_meta(job)  # persiste para o histórico sobreviver ao reinício
     except NarrationCancelledError as exc:
         job.status, job.message = "cancelled", str(exc)
+    except SynthesisTimeoutError as exc:
+        # Timeout é esperado (motor lento/sobrecarregado): a mensagem já vem
+        # acionável do synthesis, então não mascaramos como "falha inesperada".
+        job.status, job.error = "error", str(exc)
     except ConsentRequiredError as exc:
         job.status, job.error = "error", str(exc)
     except ValidationError as exc:
         job.status, job.error = "error", str(exc)
     except Exception as exc:  # pragma: no cover (defesa contra falha inesperada)
-        job.status, job.error = "error", f"falha inesperada: {exc}"
+        # Anexa o tail do traceback: sem isso o usuário vê só "falha inesperada"
+        # e não tem como diagnosticar uma queda do torch/FFmpeg.
+        job.status, job.error = "error", "falha inesperada:\n" + format_failure(exc)
 
 
 def _read_prov_duration(path: Path) -> int | None:
@@ -675,10 +887,12 @@ def _run_regenerate_block(job: _Job, index: int) -> None:
         _write_job_meta(job)  # atualiza o histórico com o bloco refeito
     except NarrationCancelledError as exc:
         job.status, job.message = "cancelled", str(exc)
+    except SynthesisTimeoutError as exc:
+        job.status, job.error = "error", str(exc)
     except (ConsentRequiredError, ValidationError) as exc:
         job.status, job.error = "error", str(exc)
     except Exception as exc:  # pragma: no cover (defesa contra falha inesperada)
-        job.status, job.error = "error", f"falha inesperada: {exc}"
+        job.status, job.error = "error", "falha inesperada:\n" + format_failure(exc)
     finally:
         job.busy_lock.release()
 
@@ -696,12 +910,8 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
             raise ValidationError(
                 f"tom desconhecido: {payload.tone!r}, use um de {sorted(TONE_PRESETS)}"
             )
-        if payload.block_seconds < 0 or (
-            payload.block_seconds > 0 and payload.block_seconds < 10
-        ):
-            raise ValidationError(
-                "corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos"
-            )
+        if payload.block_seconds < 0 or (payload.block_seconds > 0 and payload.block_seconds < 10):
+            raise ValidationError("corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos")
         # Gate de consentimento no domínio (não confia no select do browser).
         profile = _state.store.require_consent(payload.voice)
         # Rate limit persistente por voz.
@@ -717,6 +927,15 @@ def api_narrate(payload: NarrateIn) -> dict[str, Any]:
     job.voice, job.script = payload.voice, text
     job.speed, job.paragraph_pause = payload.speed, payload.paragraph_pause
     job.tone, job.block_seconds = payload.tone, payload.block_seconds
+    # Guarda a identidade da síntese: o worker usa para achar uma cópia pronta.
+    job.reuse_key = _reuse_key(
+        text,
+        profile.name,
+        payload.tone,
+        payload.speed,
+        payload.paragraph_pause,
+        payload.block_seconds,
+    )
     job.total_blocks = len(split_blocks(text, target_seconds=payload.block_seconds))
 
     def _work() -> None:
@@ -815,6 +1034,12 @@ def api_job(job_id: str) -> dict[str, Any]:
     }
 
 
+def _tone_label(key: str) -> str:
+    """Rótulo legível de um tom (cai na própria chave se o preset faltar)."""
+    preset = TONE_PRESETS.get(key)
+    return preset.label if preset else key
+
+
 @app.get("/api/history")
 def api_history() -> dict[str, Any]:
     """Narrações concluídas, inclusive as de execuções anteriores.
@@ -838,6 +1063,7 @@ def api_history() -> dict[str, Any]:
                 "excerpt": j.script.strip()[:120],
                 "recovered": j.recovered,
                 "tone": j.tone,
+                "tone_label": _tone_label(j.tone),
                 "block_seconds": j.block_seconds,
                 "block_count": (j.result or {}).get("block_count"),
                 "duration_ms": (j.result or {}).get("duration_ms"),
@@ -850,6 +1076,82 @@ def api_history() -> dict[str, Any]:
             for j in jobs[:_HISTORY_LIMIT]
         ]
     }
+
+
+@app.delete("/api/history/{job_id}")
+def api_history_delete(job_id: str) -> dict[str, Any]:
+    """Apaga uma narração do histórico (memória e disco).
+
+    O diretório apagado é o do job que o próprio servidor carregou, nunca um
+    caminho montado com o id da URL; ainda conferimos que ele cai dentro de
+    `_OUT_ROOT` antes de tocar no `rmtree`. Narração em andamento não sai: a
+    thread de fundo continua escrevendo dentro da pasta.
+    """
+    job = _state.get_job(job_id)
+    if job is None:
+        raise HTTPException(404, "narração não encontrada")
+    if job.kind != "narrate":
+        raise HTTPException(400, "só narrações entram no histórico")
+    if job.status not in _TERMINAL_STATUS:
+        raise HTTPException(409, "narração ainda em andamento; aguarde ou cancele")
+
+    destino = job.dir.resolve()
+    raiz = _OUT_ROOT.resolve()
+    if raiz != destino and raiz not in destino.parents:
+        raise HTTPException(409, "recusa: diretório fora da área do app")
+
+    with _state.jobs_lock:
+        _state.jobs.pop(job_id, None)
+    shutil.rmtree(destino, ignore_errors=True)
+    return {"deleted": job_id}
+
+
+def _unlink_quiet(path: Path) -> None:
+    """Apaga arquivo temporário sem derrubar nada se ele já tiver sumido."""
+    with suppress(OSError):  # disco cheio/removido: não derruba o envio
+        path.unlink(missing_ok=True)
+
+
+@app.get("/api/history/export")
+def api_history_export() -> FileResponse:
+    """Empacota as narrações concluídas em um único ZIP (backup).
+
+    Só entram jobs `done` que o próprio servidor criou — nenhum caminho vem
+    da URL, então não há por onde escapar de `_OUT_ROOT`. O ZIP é montado em
+    arquivo temporário (não em RAM: dezenas de MB) e apagado logo depois do
+    envio pelo `background` do FileResponse.
+    """
+    with _state.jobs_lock:
+        fontes = sorted(
+            (
+                j
+                for j in _state.jobs.values()
+                if j.kind == "narrate" and j.status == "done" and j.dir.is_dir()
+            ),
+            key=lambda j: j.started_at,
+        )
+    if not fontes:
+        raise HTTPException(404, "nada para exportar ainda")
+    fd, nome = tempfile.mkstemp(prefix="vc-historico-", suffix=".zip")
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(nome, "w", zipfile.ZIP_DEFLATED) as zf:
+            for job in fontes:
+                for arquivo in sorted(job.dir.rglob("*")):
+                    if arquivo.is_file():
+                        zf.write(
+                            arquivo,
+                            arcname=f"{job.id}/{arquivo.relative_to(job.dir)}",
+                        )
+    except OSError:
+        _unlink_quiet(Path(nome))
+        raise HTTPException(500, "falha ao montar o ZIP do histórico") from None
+    return FileResponse(
+        nome,
+        media_type="application/zip",
+        filename="voice-clone-historico.zip",
+        background=BackgroundTask(_unlink_quiet, Path(nome)),
+    )
 
 
 @app.post("/api/jobs/{job_id}/cancel")

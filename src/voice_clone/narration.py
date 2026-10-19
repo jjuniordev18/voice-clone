@@ -60,16 +60,29 @@ class NarrationControl(Protocol):
 
 
 def sanitize_for_tts(text: str) -> str:
-    """Remove pontuação que o XTTS vocaliza como "ponto".
+    """Toda pontuação vira pausa falável; nada que o XTTS leia como palavra.
 
-    Medido no motor real: `...` derruba a fala de 7,75 para 5,31 chars/s (o TTS
-    lê/pausa nos pontos). Colapsamos reticências e pontos soltos numa vírgula
-    (pausa suave, sem vocalizar), preservando pontuação legítima como "3.14",
-    "e.g." e "Dr.".
+    Medido no motor real (XTTS-v2, CPU): o mesmo texto com dois pontos no meio
+    da frase custou 6.081 ms a mais numa narração de 95 caracteres, e o ponto
+    final sozinho, 650 ms. O modelo não usa o ponto como prosódia - ele o fala
+    ou paga uma pausa enorme por ele. Por isso o ponto vira vírgula: mesma
+    quebra de frase, nenhuma palavra a mais.
+
+    Sobram os casos que a vírgula resolve sozinha: "3.14" → "3,14" (vírgula
+    decimal, o jeito de escrever em português), "1.000" → "1000" (separador de
+    milhar; com vírgula seria lido "um vírgula zero zero zero") e "Dr." →
+    "Dr," (a leitura "doutor" não muda). Vírgula no fim do bloco sai porque o
+    bloco é tocado sozinho e terminaria com a entonação suspensa de quem não
+    terminou a frase.
     """
     t = text.replace("\u2026", ",")  # ellipsis unicode
     t = re.sub(r"\.{2,}", ",", t)  # "..", "..." → vírgula
     t = re.sub(r"(?<!\w)\.(?!\w)", " ", t)  # ponto solto (não adjacente a palavra)
+    # Milhar antes da troca geral: com vírgula "1.000" viraria "1,000" e o TTS
+    # leria "um vírgula zero zero zero" em vez de "mil". Só casa com exatamente
+    # três dígitos depois do ponto, então "3.14" fica para a troca de baixo.
+    t = re.sub(r"(?<=\d)\.(?=\d{3}(?!\d))", "", t)
+    t = t.replace(".", ",")  # o resto do ponto: pausa, sem falar "ponto"
     t = re.sub(r"!{2,}", "!", t)  # "!!!" → "!"
     t = re.sub(r"\?{2,}", "?", t)  # "???" → "?"
     t = re.sub(r"[ \t]{2,}", " ", t)  # espaços duplicados
@@ -79,12 +92,21 @@ def sanitize_for_tts(text: str) -> str:
     # já existente e resultavam em ",,". Só repete caractere e nunca insere
     # espaço, então a vírgula decimal ("3,14") continua intacta.
     t = re.sub(r"([,;:])\1+", r"\1", t)
-    return t.strip()
+    # Fim de texto não pede pausa pendurada. "?" e "!" ficam: são entonação,
+    # não pontuação de prosódia pendente.
+    return re.sub(r"[,\s]+$", "", t)
 
 
 def _split_sentences(paragraph: str) -> list[str]:
-    """Divide um parágrafo em frases (após . ! ? seguidos de espaço)."""
-    parts = re.split(r"(?<=[.!?…])\s+", paragraph)
+    """Divide um parágrafo em frases (após . ! ? seguidos de espaço).
+
+    O ponto só abre frase quando não faz parte de uma reticência: o segundo
+    lookbehind recusa o corte se o ponto anterior também é pontuação, então
+    "Olá... tudo bem?" vira uma frase só em vez de "Olá..." + "tudo bem?" (a
+    pré-escuta mostraria um pedaço que a narração não falaria). O corte é por
+    espaço, então a pontuação fica com a frase de origem.
+    """
+    parts = re.split(r"(?<=[.!?…])(?<![.!?…][.!?…])\s+", paragraph)
     return [p.strip() for p in parts if p.strip()]
 
 
@@ -150,13 +172,18 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
         return ""
 
     first_paragraph = re.split(r"\n\s*\n", normalized)[0].strip()
-    # Saneia antes de dividir em frases: com as reticências ainda no texto,
-    # "Olá... tudo bem?" seria cortado em "Olá,", enquanto a narração real (que
-    # saneia o parágrafo inteiro) falaria "Olá, tudo bem?". Saneado antes, as
-    # duas enxergam a mesma frase.
-    cleaned = sanitize_for_tts(first_paragraph)
-    sentences = _split_sentences(cleaned)
-    candidate = sentences[0] if sentences else cleaned
+    # Divide no texto cru e saneia só a frase escolhida. Saneando o parágrafo
+    # inteiro antes (como era), todo ponto viraria vírgula, a primeira frase
+    # deixaria de existir e a pré-escuta engoliria até `max_chars` do parágrafo.
+    # "Olá... tudo bem?" também não se parte: _split_sentences não abre frase
+    # em ponto de reticência, então as duas enxergam a mesma frase.
+    candidate = ""
+    for frase in _split_sentences(first_paragraph):
+        candidate = sanitize_for_tts(frase)
+        if candidate:  # frase que só tem pontuação não serve de pré-escuta
+            break
+    if not candidate:
+        candidate = sanitize_for_tts(first_paragraph)
 
     if len(candidate) > max(1, max_chars):
         cut = candidate[: max(1, max_chars)]
@@ -167,9 +194,7 @@ def preview_script(script: str, *, max_chars: int = 160) -> str:
     return candidate
 
 
-def script_fingerprint(
-    script: str, voice_name: str, *, split_target_seconds: int = 0
-) -> str:
+def script_fingerprint(script: str, voice_name: str, *, split_target_seconds: int = 0) -> str:
     """Hash determinístico de (script, voz, corte) que invalida a fila se mudar."""
     payload = f"{voice_name}\n{split_target_seconds}\n{script}".encode()
     return hashlib.sha256(payload).hexdigest()
@@ -277,9 +302,7 @@ class NarrationQueue:
         else:
             # Remove do manifest blocos cujo WAV sumiu do disco (retomar de verdade).
             manifest["blocks"] = {
-                k: v
-                for k, v in manifest["blocks"].items()
-                if self._block_path(int(k)).is_file()
+                k: v for k, v in manifest["blocks"].items() if self._block_path(int(k)).is_file()
             }
 
         self.out_dir.mkdir(parents=True, exist_ok=True)

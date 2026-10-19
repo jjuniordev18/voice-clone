@@ -103,7 +103,7 @@ def validate_reference_audio(path: Path, *, max_bytes: int = 50 * 1024 * 1024) -
     if not resolved.is_file():
         raise ValidationError(f"arquivo não encontrado: {resolved.name}")
     if resolved.stat().st_size > max_bytes:
-        raise ValidationError(f"áudio excede {max_bytes // (1024*1024)}MB")
+        raise ValidationError(f"áudio excede {max_bytes // (1024 * 1024)}MB")
     ...
 ```
 
@@ -194,17 +194,23 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
 - [x] Blocos por duração (1/2 min) com re-narração de um bloco só: corte por
       tempo usando taxa medida no motor real (7,75 chars/s); `drop_block`
       invalida um bloco e o manifest reaproveita os demais
-- [x] `sanitize_for_tts` remove reticências e pontos soltos que o XTTS vocalizava
-      (medido: `...` derrubava a fala de 7,75 p/ 5,31 chars/s) e preserva decimais
-      (`3.14`) e abreviações (`Dr.`)
+- [x] `sanitize_for_tts` entrega só pontuação falável: o ponto vira vírgula,
+      porque no motor real ele não é prosódia — 2 pontos no meio de uma frase de
+      95 chars custavam **+6.081 ms** e o ponto final, +650 ms (o XTTS falava/
+      pausava). Depois da troca o mesmo texto ficou 7.329 ms contra 7.702 ms sem
+      pontuação, ou seja, dentro do ruído. Separador de milhar some (`1.000` →
+      `1000`, e não "um vírgula zero"), decimal vira vírgula portuguesa (`3,14`)
+      e abreviação vira `Dr,` (leitura "doutor" intacta). Vírgula no fim do bloco
+      sai, para o bloco tocado sozinho não terminar com entonação suspensa
 - [x] Validação E2E das features novas com o motor real
       (`scripts/features_validate.py`: saneamento + tom + corte por tempo)
 - [x] Pré-escuta rápida: narrar só a 1ª frase (~20 s, `preview_script`) com o
       tom/velocidade escolhidos, antes de pagar o roteiro inteiro (minutos em
       CPU). Usa o mesmo pipeline, o mesmo pool e a mesma validação (consentimento
       no domínio, rate limit); só o trecho escolhido muda. Fica fora do histórico.
-      Saneia a pontuação antes de cortar em frases, para não divergir da narração
-      (`Olá... tudo bem?` vira `Olá, tudo bem?`, e não `Olá,`)
+      Corta a frase no texto cru — sem abrir frase dentro de reticência (`Olá...
+      tudo bem?` é uma frase só) — e só então saneia a frase escolhida, então não
+      diverge da narração real: vira `Olá, tudo bem?`, e não `Olá,`
 - [x] Pool de workers limitado: `VOICE_CLONE_MAX_WORKERS` restrito a [1, 4],
       padrão 1, com fila consumida por esse pool; `/api/narrate` devolve
       `queue_ahead`. O XTTS usa todos os núcleos, então duas narrações
@@ -214,6 +220,25 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
       lifespan recarrega no startup (`/api/history` + painel na UI), então
       reiniciar o servidor mantém as narrações prontas. Metadado corrompido é
       ignorado (best-effort)
+- [x] Filtro e exportação do histórico: a barra acima da lista filtra por voz,
+      tom, data ou trecho do roteiro (busca em `data-busca` por linha, com aviso
+      próprio quando nada bate) e o botão `⬇ Tudo (ZIP)` baixa
+      `GET /api/history/export` com tudo que está concluído — áudios, SRT,
+      proveniência, blocos e metadados, sob `<job-id>/`. O ZIP é montado em
+      arquivo temporário (nada de dezenas de MB em RAM) e apagado após o envio
+      pelo `background` do `FileResponse`; só entram jobs `done` com pasta
+      própria e nenhum caminho vem da URL. Histórico vazio → 404.
+- [x] Reaproveitamento de síntese: `POST /api/narrate` guarda uma chave
+      (sha256 de texto+voz+tom+velocidade+pausa+corte) no job e, quando o
+      mesmo conjunto já terminou em outro job, o worker **copia** os arquivos
+      prontos em vez de sintetizar (`job.message` vira
+      "concluído (reaproveitada)"; a cópia tem pasta própria, então excluir
+      uma narração não apaga a outra). Com o motor real medido ao vivo: 9,3 s
+      (inclui carga do modelo) → 0,44 s no mesmo texto. A chave vive no
+      `job.meta.json` (sobrevive a restart) e pré-escutas nunca reaproveitam;
+      qualquer falha na cópia limpa a pasta e cai na síntese normal. Testes
+      cobrem contagem de chamadas ao motor, parâmetro diferente, restart e
+      pré-escuta.
 - [x] Versionamento + CI: Git com `.gitignore` corrigido (`scripts/` era ignorado
       embora guarde os validadores; `vendor/` de ~219 MB não era) e workflow
       `.github/workflows/ci.yml` com ruff, mypy e pytest + gate de cobertura 85%
@@ -228,6 +253,33 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
       fingir roteiro vazio. Pasta sem áudio (narração abortada) fica de fora.
       Verificado contra os dados reais: 5 narrações visíveis (1 com meta + 4
       recuperadas) e a 6ª pasta, que só tem `blocks/` vazio, corretamente fora.
+
+- [x] Exclusão e tom no histórico: `DELETE /api/history/{id}` tira a narração da
+      memória e apaga a pasta. O `rmtree` só roda com o caminho do job em memória
+      **e** conferido dentro de `_OUT_ROOT` — id desconhecido ou com `../` → 404,
+      job em andamento → 409, pasta fora da área → 409. A linha do histórico passou
+      a mostrar o tom como rótulo legível (`tom Neutro`), inclusive o padrão que
+      antes sumia, e os 4 botões da linha empilham em telas estreitas (medido a
+      320px: quebra em 3 linhas, `scrollWidth == clientWidth`) em vez de estourar
+      a largura da página.
+
+- [x] Oito escolhas de tema: escuro (padrão), Café, Pôr do sol, Aurora, Oceano,
+      Mata, Claro e Automático. São só variáveis CSS em `html[data-theme]` —
+      nenhum seletor novo por componente, custo de render zero — e o glow do
+      fundo, o logo, a barra de progresso e a onda do canvas seguem o acento do
+      tema (a aurora tem ainda um 3º véu rosa no fundo e gradiente teal→violeta
+      no botão primário, via `--acc-btn` para não ganhar especificidade sobre
+      `.btn.warn`). O Claro é o único de fundo branco: linhas, enchimentos,
+      trilho da barra e barras da onda viram alpha **preto** com os mesmos pesos
+      (`--fill-*`, `--edge-*`, `--track`, `--grid`, `--wave-rest`) e os status
+      ganham versão escura. O Automático segue o `prefers-color-scheme` do
+      Windows — já resolvido no `<head>` antes do 1º paint e ao vivo via
+      `matchMedia` quando o sistema troca. Contraste medido (WCAG): menor ratio
+      4.60 (Claro, `--ok` sobre `--bg`), todos acima do AA 4.5; acentos claros
+      trocam o branco do botão por `--btn-txt` escuro. Escolha em
+      `localStorage("vc-tema")`, por swatches com `aria-pressed` (sem `<select>`:
+      o popup nativo do Windows ignora `color-scheme`). Medido a 375px: sem
+      estouro de página com os 8 swatches.
 
 ## Open questions
 

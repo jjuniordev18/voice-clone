@@ -6,165 +6,720 @@
 <!-- Favicon em SVG inline (sem binário no repo), evita o 404 de /favicon.ico. -->
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%8A%3C/text%3E%3C/svg%3E" />
 <title>Voice Clone: narre roteiros na sua voz</title>
+<meta name="description" content="Clonagem de voz local e offline com XTTS-v2 em pt-BR. Registre uma voz com consentimento, narre roteiros e ouça o resultado — tudo roda no seu PC, nada sai daqui." />
 <style>
+  /* ── Design tokens ─────────────────────────────────────────────────────
+     Paleta neutra escura + azul de acento (modelo: app de voz local).
+     Todos os componentes consomem variáveis semânticas — nenhum hex solto
+     fora deste bloco. Escala de espaçamento em múltiplos de 4px. */
   :root{
-    --bg:#0b1020; --bg2:#0f1730; --card:#131c36; --card2:#182346;
-    --line:#263258; --txt:#e8ecf8; --mut:#93a0c4;
-    --acc:#6d8bff; --acc2:#9a6dff; --ok:#3ddc97; --err:#ff6b6b; --warn:#ffc857;
-    --shadow:0 10px 40px rgba(0,0,0,.35);
+    color-scheme: dark;
+
+    /* superfícies */
+    --bg:#0a0a0a;
+    --surface:#111113;
+    --surface-2:#161618;
+    --surface-raised:#18181b;
+
+    /* linhas */
+    --line:rgba(255,255,255,.06);
+    --line-strong:rgba(255,255,255,.10);
+    --line-input:rgba(255,255,255,.14);
+
+    /* texto */
+    --txt:#f5f5f5;
+    --mut:#a1a1a1;          /* texto secundário: 6.9:1 sobre --surface-2 */
+    --mut-2:#8a8a8a;        /* texto terciário/metadata: 5.0:1 sobre --surface-2 */
+
+    /* acento + estados */
+    --acc:#346bf1;
+    --acc-hover:#4a7cf5;
+    --acc-text:#51a2ff;      /* azul claro: legível sobre --bg (7.5:1) */
+    --acc-soft:rgba(52,107,241,.14);
+    --acc-edge:rgba(52,107,241,.55);  /* borda de tag/link no hover */
+    --acc-ring:rgba(52,107,241,.24);   /* anel de foco */
+    --acc-ring-strong:rgba(52,107,241,.32); /* anel de foco do botão */
+    /* --acc-btn existe para o tema aurora virar gradiente sem ganhar
+       especificidade (um <select> de tema quebraria .btn.warn/.ghost). */
+    --acc-btn:var(--acc);
+    --acc-btn-hover:var(--acc-hover);
+    --btn-txt:#fff;          /* texto do botão primário: ≥4.5:1 sobre --acc-btn */
+    --acc-grad:linear-gradient(90deg,#1b4ed8,#4a7cf5); /* barra de progresso */
+    --logo-grad:linear-gradient(150deg,#4a7cf5,#1b4ed8);
+    --logo-glow:rgba(52,107,241,.34);
+    --glow-1:rgba(52,107,241,.16);  /* brilho radial do fundo (direita) */
+    --glow-2:rgba(52,107,241,.07);  /* brilho radial do fundo (esquerda) */
+
+    /* Enchimentos e bordas semi-transparentes. Aqui sao brancas (fundo
+       escuro); o tema claro troca por preto com os mesmos pesos — sem
+       isso hover, trilho e onda sumiriam no branco. Hierarquia sempre
+       fill-1 < fill-2 < fill-3 < fill-4. */
+    --fill-1:rgba(255,255,255,.025); /* cards, listas, codigos */
+    --fill-2:rgba(255,255,255,.04);  /* inputs, selects, opcoes */
+    --fill-3:rgba(255,255,255,.055); /* hover de linha, botoes neutros */
+    --fill-4:rgba(255,255,255,.09);  /* hover forte */
+    --edge-hover:rgba(255,255,255,.2);   /* borda no hover + anel ghost */
+    --edge-strong:rgba(255,255,255,.28); /* swatch e spinner */
+    --track:rgba(255,255,255,.06);       /* trilho da barra de progresso */
+    --grid:rgba(255,255,255,.024);       /* malha tecnica do fundo */
+    --wave-rest:rgba(255,255,255,.18);   /* onda: barras ainda nao tocadas */
+    --ok:#00d492;
+    --err:#fb414a;
+    --warn:#ffb900;
+
+    /* forma */
+    --r-sm:6px;
+    --r-md:8px;
+    --r-lg:10px;
+    --r-pill:999px;
+
+    /* elevação sutil (2 níveis, sem sombras pesadas) */
+    --sh-1:0 1px 2px rgba(0,0,0,.4);
+    --sh-2:0 8px 24px rgba(0,0,0,.38);
+
+    --font:"Inter Variable",-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+    --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    --t:.15s cubic-bezier(.4,0,.2,1);
   }
+
+  /* ── Temas ─────────────────────────────────────────────────────────
+     Troca apenas variáveis: quem pinta é o CSS de sempre, então o custo
+     é zero (nenhum seletor novo por componente, nenhum JS de layout).
+     Contraste conferido (WCAG): menor ratio entre todos os temas é 4.60
+     (clara, --ok sobre --bg) e o pior caso de botão é 4.65 (clara,
+     branco sobre o azul) — todos acima do AA 4.5. Acentos claros trocam o
+     branco do botão por --btn-txt escuro. --ok/--err/--warn são os mesmos
+     nos escuros e ganham versão escura só no clara. */
+  html[data-theme="cafe"]{
+    /* superfícies espresso + linhas creme */
+    --bg:#13100e; --surface:#1a1613; --surface-2:#211c18; --surface-raised:#272119;
+    --line:rgba(247,241,232,.06); --line-strong:rgba(247,241,232,.10); --line-input:rgba(247,241,232,.14);
+    /* texto */
+    --txt:#f7f1e8; --mut:#b9ac9d; --mut-2:#9d907f;
+    /* acento âmbar (16.01 / 9.57 / 7.23) */
+    --acc:#e0913f; --acc-hover:#e6a562; --acc-text:#f2a95c; --btn-txt:#1c1309;
+    --acc-soft:rgba(224,145,63,.14); --acc-edge:rgba(224,145,63,.55);
+    --acc-ring:rgba(224,145,63,.24); --acc-ring-strong:rgba(224,145,63,.32);
+    /* progresso, logo e brilho quente no topo */
+    --acc-grad:linear-gradient(90deg,#925e29,#e6a562);
+    --logo-grad:linear-gradient(150deg,#e6a562,#925e29);
+    --logo-glow:rgba(224,145,63,.34);
+    --glow-1:rgba(224,145,63,.14); --glow-2:rgba(224,145,63,.06);
+  }
+
+  html[data-theme="por-do-sol"]{
+    /* céu de fim de tarde: fundo roxo profundo */
+    --bg:#17101d; --surface:#1e1524; --surface-2:#251a2c; --surface-raised:#2b1f33;
+    --line:rgba(248,241,246,.06); --line-strong:rgba(248,241,246,.10); --line-input:rgba(248,241,246,.14);
+    /* texto */
+    --txt:#f8f1f6; --mut:#b6a6b8; --mut-2:#9a8b9e;
+    /* acento laranja (15.91 / 9.14 / 6.96) */
+    --acc:#ff7a4d; --acc-hover:#ff926d; --acc-text:#ff9d70; --btn-txt:#2a0f06;
+    --acc-soft:rgba(255,122,77,.14); --acc-edge:rgba(255,122,77,.55);
+    --acc-ring:rgba(255,122,77,.24); --acc-ring-strong:rgba(255,122,77,.32);
+    /* sol na direita, rosa na esquerda */
+    --acc-grad:linear-gradient(90deg,#a64f32,#ff926d);
+    --logo-grad:linear-gradient(150deg,#ff926d,#a64f32);
+    --logo-glow:rgba(255,122,77,.34);
+    --glow-1:rgba(255,122,77,.16); --glow-2:rgba(236,72,153,.10);
+  }
+
+  html[data-theme="aurora"]{
+    /* base azul-esverdeada quase preta */
+    --bg:#071116; --surface:#0d171d; --surface-2:#111d24; --surface-raised:#142229;
+    --line:rgba(238,247,247,.06); --line-strong:rgba(238,247,247,.10); --line-input:rgba(238,247,247,.14);
+    /* texto */
+    --txt:#eef7f7; --mut:#9fb4b8; --mut-2:#87999d;
+    /* acento teal (16.66 / 12.90 / 10.65) */
+    --acc:#2ee6b2; --acc-hover:#54ebc0; --acc-text:#5eead4; --btn-txt:#062018;
+    --acc-soft:rgba(46,230,178,.14); --acc-edge:rgba(46,230,178,.55);
+    --acc-ring:rgba(46,230,178,.24); --acc-ring-strong:rgba(46,230,178,.32);
+    /* gradiente assinatura: teal→violeta no botão e na barra.
+       Pior caso de texto é o stop violeta #9475f7: 4.97:1. */
+    --acc-btn:linear-gradient(135deg,#2ee6b2,#9475f7);
+    --acc-btn-hover:linear-gradient(135deg,#54ebc0,#a78bfa);
+    --acc-grad:linear-gradient(90deg,#1e9674,#54ebc0);
+    --logo-grad:linear-gradient(150deg,#54ebc0,#1e9674);
+    --logo-glow:rgba(46,230,178,.34);
+    --glow-1:rgba(45,212,191,.17); --glow-2:rgba(139,92,246,.14);
+  }
+  /* O fundo da aurora leva um 3º véu (rosa embaixo) para fechar o arco-íris. */
+  html[data-theme="aurora"] body::before{
+    background:
+      radial-gradient(900px 480px at 78% -12%, rgba(45,212,191,.18), transparent 70%),
+      radial-gradient(760px 420px at 6% -6%, rgba(139,92,246,.16), transparent 68%),
+      radial-gradient(1100px 520px at 50% 112%, rgba(236,72,153,.10), transparent 70%);
+  }
+
+  html[data-theme="oceano"]{
+    /* mar noturno */
+    --bg:#070e15; --surface:#0d151d; --surface-2:#111b24; --surface-raised:#142029;
+    --line:rgba(238,245,250,.06); --line-strong:rgba(238,245,250,.10); --line-input:rgba(238,245,250,.14);
+    /* texto */
+    --txt:#eef5fa; --mut:#9fb2c0; --mut-2:#8799a7;
+    /* acento ciano (16.70 / 9.85 / 5.89) */
+    --acc:#22a3e0; --acc-hover:#4ab4e6; --acc-text:#5cc4f5; --btn-txt:#04202f;
+    --acc-soft:rgba(34,163,224,.14); --acc-edge:rgba(34,163,224,.55);
+    --acc-ring:rgba(34,163,224,.24); --acc-ring-strong:rgba(34,163,224,.32);
+    --acc-grad:linear-gradient(90deg,#166a92,#4ab4e6);
+    --logo-grad:linear-gradient(150deg,#4ab4e6,#166a92);
+    --logo-glow:rgba(34,163,224,.34);
+    --glow-1:rgba(34,163,224,.16); --glow-2:rgba(14,116,144,.10);
+  }
+
+  html[data-theme="mata"]{
+    /* mata fechada */
+    --bg:#0a120f; --surface:#0f1915; --surface-2:#13201b; --surface-raised:#162620;
+    --line:rgba(238,247,242,.06); --line-strong:rgba(238,247,242,.10); --line-input:rgba(238,247,242,.14);
+    /* texto */
+    --txt:#eef7f2; --mut:#9db3a8; --mut-2:#86998e;
+    /* acento esmeralda (16.43 / 11.01 / 5.34) */
+    --acc:#17a558; --acc-hover:#41b576; --acc-text:#4ade96; --btn-txt:#03210f;
+    --acc-soft:rgba(23,165,88,.14); --acc-edge:rgba(23,165,88,.55);
+    --acc-ring:rgba(23,165,88,.24); --acc-ring-strong:rgba(23,165,88,.32);
+    --acc-grad:linear-gradient(90deg,#0f6b39,#41b576);
+    --logo-grad:linear-gradient(150deg,#41b576,#0f6b39);
+    --logo-glow:rgba(23,165,88,.34);
+    --glow-1:rgba(23,165,88,.15); --glow-2:rgba(6,95,70,.10);
+  }
+
+  html[data-theme="clara"]{
+    /* Único tema claro: superfícies brancas, linhas e enchimentos em preto
+       com os mesmos pesos do escuro (fills/edges/track/grid/onda viram alpha
+       preto — sem isso hover, trilho e onda sumiriam no branco). Azul do
+       padrão rebaixado onde o texto precisa de contraste. */
+    color-scheme:light;
+    --bg:#f4f5f7; --surface:#ffffff; --surface-2:#fafafb; --surface-raised:#ffffff;
+    --line:rgba(16,18,22,.08); --line-strong:rgba(16,18,22,.13); --line-input:rgba(16,18,22,.19);
+    /* texto */
+    --txt:#15171b; --mut:#54596a; --mut-2:#6b7078;
+    /* acento azul do padrão (branco no botão dá 4.69:1) */
+    --acc:#346bf1; --acc-hover:#2a5fe0; --acc-text:#1d55c9; --btn-txt:#ffffff;
+    --acc-soft:rgba(52,107,241,.10); --acc-edge:rgba(52,107,241,.5);
+    --acc-ring:rgba(52,107,241,.3); --acc-ring-strong:rgba(52,107,241,.35);
+    --acc-grad:linear-gradient(90deg,#2a5fe0,#4a7cf5);
+    --logo-grad:linear-gradient(150deg,#4a7cf5,#1b4ed8);
+    --logo-glow:rgba(52,107,241,.28);
+    --glow-1:rgba(52,107,241,.10); --glow-2:rgba(52,107,241,.05);
+    /* enchimentos e bordas: preto no branco (mesmos pesos do escuro) */
+    --fill-1:rgba(16,18,22,.035); --fill-2:rgba(16,18,22,.05);
+    --fill-3:rgba(16,18,22,.07); --fill-4:rgba(16,18,22,.11);
+    --edge-hover:rgba(16,18,22,.24); --edge-strong:rgba(16,18,22,.32);
+    --track:rgba(16,18,22,.10); --grid:rgba(16,18,22,.035);
+    --wave-rest:rgba(16,18,22,.24);
+    /* status em versões escuras: os do :root (neon) não passam em branco */
+    --ok:#0a7f56; --err:#c82330; --warn:#8a5a00;
+    /* sombras: preto puro pesa sobre superfície branca */
+    --sh-1:0 1px 2px rgba(16,18,22,.12);
+    --sh-2:0 8px 24px rgba(16,18,22,.14);
+  }
+
   *{box-sizing:border-box}
   html,body{margin:0;padding:0}
   body{
-    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    color:var(--txt); background:
-      radial-gradient(1200px 600px at 80% -10%, #23306a55, transparent),
-      radial-gradient(1000px 500px at -10% 0%, #4a2d7a44, transparent),
-      linear-gradient(180deg,var(--bg),var(--bg2));
-    min-height:100vh; -webkit-font-smoothing:antialiased;
+    font-family:var(--font);
+    color:var(--txt);
+    background:var(--bg);
+    min-height:100vh;
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    line-height:1.5;
   }
-  .wrap{max-width:1080px;margin:0 auto;padding:32px 22px 80px}
-  header.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:28px}
-  .brand{display:flex;align-items:center;gap:12px;font-weight:800;font-size:20px;letter-spacing:.2px}
-  .logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--acc),var(--acc2));
-    display:grid;place-items:center;box-shadow:var(--shadow);flex:none}
-  .logo svg{width:20px;height:20px}
-  .pill{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--mut);
-    background:var(--card);border:1px solid var(--line);padding:7px 12px;border-radius:999px}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--mut);flex:none}
-  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px #3ddc9722}
+
+  /* Fundo: brilho radial discreto + malha técnica. Sem imagem externa. */
+  body::before{
+    content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+    background:
+      radial-gradient(900px 480px at 78% -12%, var(--glow-1), transparent 70%),
+      radial-gradient(760px 420px at 6% -6%, var(--glow-2), transparent 68%);
+  }
+  body::after{
+    content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:.5;
+    background-image:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size:56px 56px;
+    -webkit-mask-image:radial-gradient(ellipse 90% 60% at 50% 0%, #000 40%, transparent 100%);
+            mask-image:radial-gradient(ellipse 90% 60% at 50% 0%, #000 40%, transparent 100%);
+  }
+
+  .wrap{max-width:1100px;margin:0 auto;padding:26px 22px 72px}
+
+  /* ── header ──────────────────────────────────────────────────────── */
+  header.top{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    flex-wrap:wrap; /* swatches + pill quebram linha em 320-375px */
+    padding-bottom:20px;margin-bottom:26px;
+    border-bottom:1px solid var(--line);
+  }
+  .top-right{display:flex;align-items:center;justify-content:flex-end;gap:14px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:11px;font-weight:650;font-size:17px;letter-spacing:-.01em}
+  .logo{
+    width:32px;height:32px;border-radius:var(--r-md);
+    background:var(--logo-grad);
+    display:grid;place-items:center;flex:none;
+    box-shadow:0 2px 10px var(--logo-glow), inset 0 1px 0 rgba(255,255,255,.22);
+  }
+  .logo svg{width:17px;height:17px}
+
+  .pill{
+    display:inline-flex;align-items:center;gap:8px;
+    font-size:12px;font-weight:500;color:var(--mut);
+    background:var(--surface);border:1px solid var(--line);
+    padding:6px 12px;border-radius:var(--r-pill);
+    font-variant-numeric:tabular-nums;
+  }
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--mut-2);flex:none}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(0,212,146,.16)}
   .dot.load{background:var(--warn);animation:pulse 1.1s ease-in-out infinite}
-  .dot.err{background:var(--err)}
-  @keyframes pulse{50%{opacity:.35}}
-  .hero{margin:6px 0 30px}
-  .hero h1{font-size:30px;margin:0 0 8px;line-height:1.2}
-  .hero p{color:var(--mut);margin:0;font-size:15px;max-width:640px}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:22px}
-  @media(max-width:860px){.grid{grid-template-columns:1fr}}
-  .card{background:linear-gradient(180deg,var(--card),var(--card2));border:1px solid var(--line);
-    border-radius:18px;padding:22px;box-shadow:var(--shadow)}
-  .card h2{font-size:16px;margin:0 0 4px;display:flex;align-items:center;gap:9px}
-  .card .sub{color:var(--mut);font-size:13px;margin:0 0 18px}
-  .step{width:22px;height:22px;border-radius:7px;background:#6d8bff22;color:var(--acc);
-    display:grid;place-items:center;font-size:12px;font-weight:800;flex:none}
-  label{display:block;font-size:12.5px;color:var(--mut);margin:14px 0 6px;font-weight:600}
+  .dot.err{background:var(--err);box-shadow:0 0 0 3px rgba(251,65,74,.16)}
+  @keyframes pulse{50%{opacity:.3}}
+
+  /* ── seletor de tema ───────────────────────────────────────────────
+     Swatch = metade do fundo, metade do acento (a aurora mostra o
+     gradiente dela). Botões com aria-pressed em vez de <select>: o
+     popup nativo do Windows ignora o color-scheme (mesmo motivo do
+     .sel) e aqui a cor já conta o que é o tema. */
+  .themes{display:flex;align-items:center;gap:7px}
+  .theme-btn{
+    width:17px;height:17px;padding:0;border-radius:50%;cursor:pointer;
+    border:1px solid var(--edge-strong);
+    outline:none;transition:box-shadow var(--t),transform var(--t);
+  }
+  .theme-btn:hover{transform:scale(1.14)}
+  .theme-btn:focus-visible{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--acc)}
+  .theme-btn[aria-pressed="true"]{box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--txt)}
+
+  /* ── hero ────────────────────────────────────────────────────────── */
+  .hero{margin:2px 0 26px}
+  .hero h1{font-size:27px;margin:0 0 8px;line-height:1.22;font-weight:680;letter-spacing:-.02em}
+  .hero p{color:var(--mut);margin:0;font-size:14.5px;max-width:660px;line-height:1.6}
+
+  /* ── layout ──────────────────────────────────────────────────────── */
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+  @media(max-width:880px){.grid{grid-template-columns:1fr}}
+
+  .card{
+    background:var(--fill-1);
+    border:1px solid var(--line);
+    border-radius:var(--r-lg);
+    padding:22px;
+    -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  }
+  .card h2{
+    font-size:14.5px;margin:0 0 5px;display:flex;align-items:center;gap:9px;
+    font-weight:640;letter-spacing:-.005em;
+  }
+  .card .sub{color:var(--mut);font-size:13px;margin:0 0 18px;line-height:1.55}
+  .step{
+    width:21px;height:21px;border-radius:var(--r-sm);
+    background:var(--acc-soft);color:var(--acc-text);
+    display:grid;place-items:center;font-size:11.5px;font-weight:700;flex:none;
+  }
+
+  /* ── formulário ──────────────────────────────────────────────────── */
+  label{
+    display:block;font-size:12.5px;color:var(--mut);
+    margin:16px 0 7px;font-weight:560;letter-spacing:.005em;
+  }
+  label .hint{color:var(--mut-2);font-weight:420}
+
   input[type=text],textarea,select{
-    width:100%;background:#0c1430;border:1px solid var(--line);color:var(--txt);
-    padding:11px 13px;border-radius:11px;font-size:14px;outline:none;transition:border .15s,box-shadow .15s;font-family:inherit}
-  input[type=text]:focus,textarea:focus,select:focus{border-color:var(--acc);box-shadow:0 0 0 3px #6d8bff22}
-  textarea{min-height:120px;resize:vertical;line-height:1.5}
-  select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%2393a0c4' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
-    background-repeat:no-repeat;background-position:right 13px center;padding-right:34px}
-  .drop{border:1.5px dashed var(--line);border-radius:13px;padding:22px;text-align:center;color:var(--mut);
-    cursor:pointer;transition:.15s;background:#0c143088}
-  .drop:hover,.drop.over{border-color:var(--acc);color:var(--txt);background:#6d8bff11}
-  .drop b{color:var(--txt)}
-  .files{margin-top:10px;font-size:12.5px;color:var(--mut)}
-  .consent{display:flex;gap:10px;align-items:flex-start;margin-top:16px;background:#0c1430;
-    border:1px solid var(--line);padding:12px;border-radius:11px}
-  .consent input{margin-top:2px;width:16px;height:16px;accent-color:var(--acc);flex:none}
-  .consent span{font-size:12.5px;color:var(--mut);line-height:1.45}
-  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;cursor:pointer;
-    font-weight:700;font-size:14px;padding:12px 18px;border-radius:11px;color:#fff;font-family:inherit;
-    background:linear-gradient(135deg,var(--acc),var(--acc2));transition:transform .1s,filter .15s;box-shadow:var(--shadow)}
-  .btn:hover{filter:brightness(1.08)} .btn:active{transform:translateY(1px)}
-  .btn:disabled{opacity:.5;cursor:not-allowed;filter:grayscale(.4)}
-  .btn.ghost{background:#1a2450;border:1px solid var(--line)}
+    width:100%;
+    background:var(--fill-2);
+    border:1px solid var(--line-input);
+    color:var(--txt);
+    padding:10px 12px;
+    border-radius:var(--r-md);
+    font-size:14px;
+    outline:none;
+    transition:border-color var(--t),box-shadow var(--t),background var(--t);
+    font-family:inherit;
+  }
+  input[type=text]::placeholder,textarea::placeholder{color:#7a7a7a}
+  input[type=text]:hover,textarea:hover,select:hover{border-color:var(--edge-hover)}
+  input[type=text]:focus-visible,textarea:focus-visible,select:focus-visible{
+    border-color:var(--acc);
+    box-shadow:0 0 0 3px var(--acc-ring);
+    background:var(--fill-2);
+  }
+  textarea{min-height:118px;resize:vertical;line-height:1.6}
+  select{
+    appearance:none;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%238c8c8c' d='M6 8.5 1.5 4h9z'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 12px center;padding-right:32px;
+    cursor:pointer;
+  }
+
+  /* ── select custom ───────────────────────────────────────────────────
+     O popup nativo do <select> no Windows segue o tema do sistema e
+     ignora o color-scheme da página, então saía claro dentro do app
+     escuro. Aqui o <select> original fica no DOM (display:none) como
+     dono do valor — o JS continua lendo/escrevendo .value — e a UI é
+     desenhada por nós, com teclado completo. */
+  .sel{position:relative}
+  .sel-native{display:none}
+  .sel-btn{
+    width:100%;
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--fill-2);
+    border:1px solid var(--line-input);
+    color:var(--txt);
+    padding:10px 12px;
+    border-radius:var(--r-md);
+    font-size:14px;font-family:inherit;
+    text-align:left;cursor:pointer;outline:none;
+    overflow-wrap:anywhere;
+    transition:border-color var(--t),box-shadow var(--t),background var(--t);
+  }
+  .sel-btn:hover{border-color:var(--edge-hover)}
+  .sel-btn:focus-visible{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-ring);background:var(--fill-2)}
+  .sel-btn.ph{color:#8a8a8a}
+  .sel-btn .cap{flex:none;display:flex;color:var(--mut);transition:transform var(--t)}
+  .sel-btn[aria-expanded="true"] .cap{transform:rotate(180deg)}
+  .sel-pop{
+    position:absolute;left:0;right:0;top:calc(100% + 5px);z-index:30;
+    background:var(--surface-raised);
+    border:1px solid var(--line-strong);
+    border-radius:var(--r-md);
+    box-shadow:var(--sh-2);
+    padding:4px;max-height:262px;overflow:auto;
+    display:flex;flex-direction:column;gap:2px;
+  }
+  .sel-pop[hidden]{display:none}
+  .sel-opt{
+    padding:8px 10px;border-radius:var(--r-sm);
+    font-size:13.5px;color:var(--txt);cursor:pointer;line-height:1.45;
+    transition:background var(--t);
+    overflow-wrap:anywhere;
+  }
+  .sel-opt:hover{background:var(--fill-2)}
+  .sel-opt.cur{background:var(--acc-soft)}
+  .sel-opt.on{color:var(--acc-text);font-weight:560}
+
+  /* ── drop zone (acessível por teclado) ───────────────────────────── */
+  .drop{
+    border:1.5px dashed var(--line-input);
+    border-radius:var(--r-md);
+    padding:20px 16px;text-align:center;color:var(--mut);
+    cursor:pointer;transition:border-color var(--t),background var(--t),color var(--t);
+    background:var(--fill-1);
+    outline:none;
+  }
+  .drop:hover{border-color:var(--acc-edge);color:var(--txt)}
+  .drop.over{border-color:var(--acc);background:var(--acc-soft);color:var(--txt)}
+  /* O foco está no input sr-only dentro da label, então o anel sai via :focus-within. */
+  .drop:focus-within{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-ring);color:var(--txt)}
+  .drop b{color:var(--txt);font-weight:600}
+  .drop .fmt{display:block;font-size:11.5px;color:var(--mut-2);margin-top:5px}
+  .files{margin-top:9px;font-size:12.5px;color:var(--mut);font-variant-numeric:tabular-nums;
+    /* quebra token sem espaço (URL no roteiro, nome de arquivo extenso);
+       sem isto o texto esticava a página e puxava rolagem horizontal. */
+    overflow-wrap:anywhere}
+
+  .consent{
+    display:flex;gap:10px;align-items:flex-start;margin-top:16px;
+    background:var(--fill-1);border:1px solid var(--line);
+    padding:12px;border-radius:var(--r-md);
+  }
+  .consent input{margin:2px 0 0;width:16px;height:16px;accent-color:var(--acc);flex:none;cursor:pointer}
+  .consent label{font-size:12.5px;color:var(--mut);line-height:1.5;margin:0;font-weight:420;cursor:pointer}
+  .consent label b{color:var(--txt);font-weight:600}
+
+  /* ── botões ──────────────────────────────────────────────────────── */
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    border:0;cursor:pointer;font-family:inherit;
+    font-weight:580;font-size:14px;
+    padding:11px 17px;border-radius:var(--r-md);
+    color:var(--btn-txt);
+    background:var(--acc-btn);
+    transition:background var(--t),transform var(--t),opacity var(--t),box-shadow var(--t);
+    box-shadow:0 1px 2px rgba(0,0,0,.3);
+  }
+  .btn:hover{background:var(--acc-btn-hover)}
+  .btn:active{transform:translateY(1px)}
+  .btn:focus-visible{outline:none;box-shadow:0 0 0 3px var(--acc-ring-strong)}
+  .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+  .btn.ghost{
+    background:var(--fill-3);color:var(--txt);
+    border:1px solid var(--line-input);box-shadow:none;
+  }
+  .btn.ghost:hover{background:var(--fill-4);border-color:var(--edge-hover)}
+  .btn.ghost:focus-visible{box-shadow:0 0 0 3px var(--edge-hover)}
   .btn.full{width:100%;margin-top:18px}
-  .range{display:flex;align-items:center;gap:12px}
-  .range input[type=range]{flex:1;accent-color:var(--acc)}
-  .range .val{font-size:13px;color:var(--txt);min-width:52px;text-align:right;font-variant-numeric:tabular-nums}
-  .voices{margin-top:14px;display:flex;flex-direction:column;gap:8px;max-height:230px;overflow:auto}
-  .vrow{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#0c1430;
-    border:1px solid var(--line);border-radius:11px;padding:11px 13px}
-  .vrow .nm{font-weight:700;font-size:13.5px}
-  .vrow .mt{font-size:11.5px;color:var(--mut)}
-  .tag{font-size:10.5px;color:var(--ok);background:#3ddc9718;border:1px solid #3ddc9733;padding:3px 8px;border-radius:999px;white-space:nowrap}
-  .empty{color:var(--mut);font-size:13px;text-align:center;padding:16px;border:1px dashed var(--line);border-radius:11px}
-  .prog{margin-top:16px;display:none}
+  .btn.warn{background:#d1353d}
+  .btn.warn:hover{background:#e04249}
+  .btn.pause{background:var(--fill-3);color:var(--txt);border:1px solid var(--line-input);box-shadow:none}
+  .btn.pause:hover{background:var(--fill-4)}
+
+  .spin{
+    width:14px;height:14px;border:2px solid var(--edge-strong);
+    border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;flex:none;
+  }
+  .btn.ghost .spin{border-color:var(--edge-strong);border-top-color:var(--txt)}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* ── sliders ─────────────────────────────────────────────────────── */
+  .range{display:flex;align-items:center;gap:11px}
+  .range input[type=range]{flex:1;height:4px;accent-color:var(--acc);cursor:pointer;background:transparent}
+  .range .val{
+    font-size:13px;color:var(--txt);min-width:54px;text-align:right;
+    font-variant-numeric:tabular-nums;font-family:var(--font-mono);font-size:12px;
+  }
+  .row2{display:flex;gap:16px}
+  .row2>div{flex:1;min-width:0}
+  @media(max-width:520px){.row2{flex-direction:column;gap:0}}
+
+  /* ── listas ──────────────────────────────────────────────────────── */
+  .voices{margin-top:4px;display:flex;flex-direction:column;gap:7px;max-height:236px;overflow:auto;padding-right:2px}
+  .vrow{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    background:var(--fill-1);border:1px solid var(--line);
+    border-radius:var(--r-md);padding:10px 12px;
+    transition:border-color var(--t),background var(--t);
+  }
+  .vrow:hover{border-color:var(--line-strong);background:var(--fill-3)}
+  .vrow .nm{font-weight:580;font-size:13.5px}
+  .vrow .mt{font-size:11.5px;color:var(--mut-2);font-variant-numeric:tabular-nums}
+  /* Mesma proteção da linha do histórico: em tela estreita os itens quebram
+     linha em vez de estourar a largura da página. */
+  .vacts{display:flex;align-items:center;gap:8px;flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end}
+  .tag{
+    font-size:10.5px;font-weight:560;color:var(--ok);
+    background:rgba(0,212,146,.1);border:1px solid rgba(0,212,146,.24);
+    padding:3px 8px;border-radius:var(--r-pill);white-space:nowrap;
+    display:inline-flex;align-items:center;gap:4px;
+  }
+  .empty{
+    color:var(--mut);font-size:13px;text-align:center;
+    padding:20px 16px;border:1px dashed var(--line-input);
+    border-radius:var(--r-md);line-height:1.5;
+  }
+
+  /* ── progresso ───────────────────────────────────────────────────── */
+  .prog{margin-top:18px;display:none}
   .prog.on{display:block}
-  .bar{height:9px;background:#0c1430;border:1px solid var(--line);border-radius:999px;overflow:hidden}
-  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));
-    transition:width .4s ease;border-radius:999px}
-  .bar.indet>i{width:40%;animation:slide 1.3s ease-in-out infinite}
+  .bar{
+    height:6px;background:var(--track);
+    border-radius:var(--r-pill);overflow:hidden;
+  }
+  .bar>i{
+    display:block;height:100%;width:0;
+    background:var(--acc-grad);
+    transition:width .45s ease;border-radius:var(--r-pill);
+  }
+  .bar.indet>i{width:38%;animation:slide 1.4s ease-in-out infinite}
   @keyframes slide{0%{margin-left:-40%}100%{margin-left:100%}}
-  .prog .lbl{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mut);margin-top:8px}
+  .prog .lbl{
+    display:flex;justify-content:space-between;font-size:12.5px;
+    color:var(--mut);margin-top:9px;font-variant-numeric:tabular-nums;
+  }
+  .lbl-time{display:flex;gap:10px;align-items:baseline}
+  .eta{color:var(--acc-text)}
+  .eta:empty{display:none}
+  .ctrls{display:flex;gap:9px;margin-top:13px}
+  .ctrls .btn{flex:1;padding:9px 14px;font-size:13px}
+
+  /* ── resultado ───────────────────────────────────────────────────── */
   .result{margin-top:18px;display:none}
   .result.on{display:block}
-  audio{width:100%;margin:6px 0 14px;filter:invert(.92) hue-rotate(180deg)}
-  .dls{display:flex;flex-wrap:wrap;gap:9px}
-  .dl{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--txt);
-    background:#0c1430;border:1px solid var(--line);padding:8px 13px;border-radius:9px;text-decoration:none;transition:.15s}
-  .dl:hover{border-color:var(--acc);background:#6d8bff11}
-  .note{margin-top:14px;font-size:11.5px;color:var(--mut);background:#0c1430;border:1px solid var(--line);
-    border-radius:9px;padding:10px 12px;line-height:1.5}
-  .note b{color:var(--warn)}
-  .ctrls{display:flex;gap:9px;margin-top:12px}
-  .ctrls .btn{flex:1;padding:10px 14px;font-size:13px}
-  .btn.warn{background:linear-gradient(135deg,#ff8f6b,#ff6b6b)}
-  .btn.pause{background:linear-gradient(135deg,#ffc857,#ffab3d);color:#241a00}
-  .blk-list{margin-top:14px;display:flex;flex-direction:column;gap:7px;max-height:280px;overflow:auto}
-  .blk{display:flex;align-items:center;gap:10px;background:#0c1430;border:1px solid var(--line);
-    border-radius:10px;padding:9px 12px;font-size:12.5px}
-  .blk .idx{font-weight:800;color:var(--acc);flex:none;width:26px}
-  .blk .tx{flex:1;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .blk .du{color:var(--txt);font-variant-numeric:tabular-nums;flex:none}
-  .blk .re{flex:none;font-size:11.5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);
-    background:#1a2450;color:var(--txt);cursor:pointer;font-weight:600;transition:.15s}
-  .blk .re:hover{border-color:var(--acc);background:#6d8bff22}
-  .blk .re:disabled{opacity:.5;cursor:not-allowed}
-  .blk .pl{flex:none;text-decoration:none;color:var(--txt);font-size:14px}
-  #toasts{position:fixed;bottom:22px;right:22px;display:flex;flex-direction:column;gap:10px;z-index:50}
-  .toast{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--acc);color:var(--txt);
-    padding:13px 16px;border-radius:11px;box-shadow:var(--shadow);font-size:13.5px;max-width:360px;
-    animation:in .25s ease;word-break:break-word}
-  .toast.err{border-left-color:var(--err)} .toast.ok{border-left-color:var(--ok)}
-  @keyframes in{from{opacity:0;transform:translateX(20px)}}
-  .spin{width:14px;height:14px;border:2px solid #ffffff55;border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite}
-  @keyframes sp{to{transform:rotate(360deg)}}
-  .pv{display:flex;align-items:center;gap:11px;margin-top:18px;flex-wrap:wrap}
-  .pv-hint{font-size:11.5px;color:var(--mut);line-height:1.4}
+  audio{width:100%;margin:6px 0 14px;filter:invert(.92) hue-rotate(180deg);border-radius:var(--r-md)}
+  /* Forma de onda: só canvas, decodificada no cliente a partir do próprio mp3.
+     Não gera carga no servidor nem na síntese. */
+  .wave{
+    display:block;width:100%;height:64px;margin:2px 0 0;
+    background:var(--fill-1);
+    border:1px solid var(--line);border-radius:var(--r-md);
+    cursor:pointer;
+  }
+  .play-row{display:flex;align-items:center;gap:11px;flex-wrap:wrap;margin:10px 0 4px}
+  .rate{display:flex;gap:5px}
+  .rate .mini[aria-pressed="true"]{
+    background:var(--acc-soft);border-color:var(--acc-edge);color:var(--acc-text);
+  }
+  .rate-hint{font-size:11.5px;color:var(--mut-2)}
+  .dls{display:flex;flex-wrap:wrap;gap:8px}
+  .dl{
+    display:inline-flex;align-items:center;gap:6px;
+    font-size:12.5px;font-weight:540;color:var(--txt);
+    background:var(--fill-2);border:1px solid var(--line-input);
+    padding:7px 12px;border-radius:var(--r-md);
+    text-decoration:none;transition:border-color var(--t),background var(--t);
+  }
+  .dl:hover{border-color:var(--acc-edge);background:var(--acc-soft)}
+  .dl:focus-visible{outline:none;box-shadow:0 0 0 3px var(--acc-ring)}
+  .note{
+    margin-top:14px;font-size:11.5px;color:var(--mut);
+    background:rgba(255,185,0,.055);border:1px solid rgba(255,185,0,.2);
+    border-radius:var(--r-md);padding:10px 12px;line-height:1.55;
+  }
+  .note b{color:var(--warn);font-weight:600}
+
+  /* ── blocos ──────────────────────────────────────────────────────── */
+  .blk-list{margin-top:6px;display:flex;flex-direction:column;gap:6px;max-height:284px;overflow:auto;padding-right:2px}
+  .blk{
+    display:flex;align-items:center;gap:10px;
+    background:var(--fill-1);border:1px solid var(--line);
+    border-radius:var(--r-md);padding:8px 11px;font-size:12.5px;
+    transition:border-color var(--t);
+  }
+  .blk:hover{border-color:var(--line-strong)}
+  .blk .idx{font-weight:700;color:var(--acc-text);flex:none;width:24px;font-variant-numeric:tabular-nums}
+  /* width:0 é o que segura o layout. O texto é nowrap, então o min-content da
+     linha valeria o parágrafo inteiro e o card esticava até a largura do
+     roteiro, jogando uma barra de rolagem horizontal na página. Com width:0 a
+     linha encolhe, o flex:1 devolve a largura disponível e as reticências
+     cortam o que sobra. */
+  .blk .tx{flex:1;width:0;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .blk .du{color:var(--txt);font-variant-numeric:tabular-nums;flex:none;font-family:var(--font-mono);font-size:11.5px}
+  .mini{
+    flex:none;font-size:11.5px;padding:5px 9px;border-radius:var(--r-sm);
+    border:1px solid var(--line-input);background:var(--fill-2);
+    color:var(--txt);cursor:pointer;font-weight:540;font-family:inherit;
+    transition:border-color var(--t),background var(--t);
+    text-decoration:none;line-height:1.4;
+  }
+  .mini:hover{border-color:var(--acc-edge);background:var(--acc-soft)}
+  .mini:focus-visible{outline:none;box-shadow:0 0 0 3px var(--acc-ring)}
+  .mini:disabled{opacity:.4;cursor:not-allowed}
+  .mini.danger{color:var(--err);border-color:rgba(251,65,74,.45)}
+  .mini.danger:hover{background:rgba(251,65,74,.12);border-color:var(--err)}
+  .blk .pl{flex:none;color:var(--txt);font-size:13px}
+
+  /* ── pré-escuta ──────────────────────────────────────────────────── */
+  .pv{display:flex;align-items:center;gap:12px;margin-top:18px;flex-wrap:wrap}
+  .pv-hint{font-size:11.5px;color:var(--mut-2);line-height:1.45;flex:1;min-width:180px}
   .pv-out{margin-top:12px}
-  .pv-out audio{margin:0 0 8px}
-  .hist-list{display:flex;flex-direction:column;gap:8px;max-height:300px;overflow:auto}
-  .hrow{display:flex;align-items:center;gap:12px;background:#0c1430;border:1px solid var(--line);
-    border-radius:11px;padding:11px 13px}
+  .pv-out audio{margin:0 0 6px}
+
+  /* ── histórico ───────────────────────────────────────────────────── */
+  /* barra do histórico: filtro à esquerda, export geral à direita */
+  .hist-bar{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+  .hist-bar input[type=search]{
+    flex:1;min-width:0;height:36px;padding:0 12px;font:inherit;font-size:13.5px;
+    color:var(--txt);background:var(--fill-2);
+    border:1px solid var(--line-input);border-radius:var(--r-md);
+  }
+  .hist-bar input[type=search]:hover{border-color:var(--edge-hover)}
+  .hist-bar input[type=search]:focus{outline:none;border-color:var(--acc);
+    box-shadow:0 0 0 3px var(--acc-ring)}
+  .hist-bar .dl{flex:none;align-self:center}
+  .hist-list{display:flex;flex-direction:column;gap:7px;max-height:308px;overflow:auto;padding-right:2px}
+  .hrow{
+    display:flex;align-items:center;gap:12px;
+    background:var(--fill-1);border:1px solid var(--line);
+    border-radius:var(--r-md);padding:10px 12px;
+    transition:border-color var(--t),background var(--t);
+  }
+  .hrow:hover{border-color:var(--line-strong);background:var(--fill-3)}
   .hrow .tx{flex:1;min-width:0}
-  .hrow .tx b{display:block;font-size:13px;font-weight:700;overflow:hidden;
-    text-overflow:ellipsis;white-space:nowrap}
-  .hrow .tx span{font-size:11.5px;color:var(--mut)}
-  .hrow .acts{display:flex;gap:7px;flex:none}
-  .hrow .acts a{font-size:12px}
-  .hrow .re{flex:none;font-size:11.5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);
-    background:#1a2450;color:var(--txt);cursor:pointer;font-weight:600;transition:.15s}
-  .hrow .re:hover{border-color:var(--acc);background:#6d8bff22}
-  .hrow .re:disabled{opacity:.5;cursor:not-allowed}
-  footer{margin-top:34px;text-align:center;color:var(--mut);font-size:12px}
+  .hrow .tx b{
+    display:block;font-size:13px;font-weight:560;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .hrow .tx span{font-size:11.5px;color:var(--mut-2);font-variant-numeric:tabular-nums}
+  /* flex:0 1 auto + wrap: com quatro botões, telas estreitas encolhem a lista
+     e empilha os botões em duas linhas em vez de estourar a largura da página. */
+  .hrow .acts{display:flex;gap:6px;flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end}
+  .hrow .acts .dl,.hrow .acts .mini{font-size:11.5px;padding:5px 9px}
+
+  /* ── toasts ──────────────────────────────────────────────────────── */
+  #toasts{position:fixed;bottom:20px;right:20px;display:flex;flex-direction:column;gap:9px;z-index:50}
+  .toast{
+    background:var(--surface-raised);
+    border:1px solid var(--line-strong);
+    border-left:3px solid var(--acc-text);
+    color:var(--txt);
+    padding:12px 15px;border-radius:var(--r-md);
+    box-shadow:var(--sh-2);
+    font-size:13.5px;max-width:360px;
+    animation:in .25s ease;word-break:break-word;
+    line-height:1.45;
+  }
+  .toast.err{border-left-color:var(--err)}
+  .toast.ok{border-left-color:var(--ok)}
+  @keyframes in{from{opacity:0;transform:translateX(20px)}}
+
+  footer{
+    margin-top:32px;padding-top:20px;
+    border-top:1px solid var(--line);
+    text-align:center;color:var(--mut-2);font-size:12px;
+  }
+
+  /* ── acessibilidade ──────────────────────────────────────────────── */
+  .sr-only{
+    position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+    overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
+  }
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{
+      animation-duration:.01ms!important;animation-iteration-count:1!important;
+      transition-duration:.01ms!important;
+    }
+  }
 </style>
+<!-- Tema antes do 1º paint: senão a página pisca no padrão. O try é
+     porque localStorage pode estar bloqueado (arquivo aberto como file://). -->
+<script>try{var _t=localStorage.getItem("vc-tema"); if(_t==="auto") _t=matchMedia("(prefers-color-scheme: light)").matches?"clara":""; if(_t) document.documentElement.setAttribute("data-theme",_t);}catch(e){}</script>
 </head>
 <body>
 <div class="wrap">
   <header class="top">
     <div class="brand">
-      <span class="logo">
+      <span class="logo" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">
           <path d="M12 3v18M8 7v10M16 7v10M4 10v4M20 10v4"/>
         </svg>
       </span>
       Voice Clone
     </div>
-    <span class="pill"><span class="dot" id="eng-dot"></span><span id="eng-txt">verificando motor…</span></span>
+    <div class="top-right">
+      <div class="themes" role="group" aria-label="Tema do app">
+        <button type="button" class="theme-btn" data-theme="" aria-pressed="true"
+                aria-label="Tema escuro (padrão)" title="Escuro (padrão)"
+                style="background:linear-gradient(135deg,#0a0a0a 52%,#346bf1 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="cafe" aria-pressed="false"
+                aria-label="Tema café" title="Café"
+                style="background:linear-gradient(135deg,#13100e 52%,#e0913f 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="por-do-sol" aria-pressed="false"
+                aria-label="Tema pôr do sol" title="Pôr do sol"
+                style="background:linear-gradient(135deg,#17101d 52%,#ff7a4d 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="aurora" aria-pressed="false"
+                aria-label="Tema aurora" title="Aurora (gradiente)"
+                style="background:linear-gradient(135deg,#2ee6b2,#9475f7)"></button>
+        <button type="button" class="theme-btn" data-theme="oceano" aria-pressed="false"
+                aria-label="Tema oceano" title="Oceano"
+                style="background:linear-gradient(135deg,#070e15 52%,#22a3e0 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="mata" aria-pressed="false"
+                aria-label="Tema mata" title="Mata"
+                style="background:linear-gradient(135deg,#0a120f 52%,#17a558 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="clara" aria-pressed="false"
+                aria-label="Tema claro" title="Claro"
+                style="background:linear-gradient(135deg,#f4f5f7 52%,#346bf1 52%)"></button>
+        <button type="button" class="theme-btn" data-theme="auto" aria-pressed="false"
+                aria-label="Tema automático (segue o sistema)"
+                title="Automático: claro ou escuro conforme o Windows"
+                style="background:linear-gradient(135deg,#0a0a0a 50%,#f4f5f7 50%)"></button>
+      </div>
+      <span class="pill" role="status" aria-live="polite">
+        <span class="dot" id="eng-dot"></span>
+        <span id="eng-txt">verificando motor…</span>
+      </span>
+    </div>
   </header>
 
+  <main>
   <section class="hero">
     <h1>Narre roteiros na sua própria voz</h1>
-    <p>Clonagem local e offline (XTTS-v2, pt-BR). Registre uma voz com consentimento, escreva o roteiro e ouça o resultado. Tudo roda no seu PC e nada sai daqui.</p>
+    <p>Clonagem local e offline (XTTS-v2, pt-BR). Registre uma voz com consentimento,
+       escreva o roteiro e ouça o resultado. Tudo roda no seu PC e nada sai daqui.</p>
   </section>
 
   <div class="grid">
     <!-- ==================== COLUNA 1: VOZ ==================== -->
-    <section class="card">
-      <h2><span class="step">1</span> Sua voz</h2>
+    <section class="card" aria-labelledby="h-voz">
+      <h2 id="h-voz"><span class="step" aria-hidden="true">1</span> Sua voz</h2>
       <p class="sub">Envie uma amostra de 15-30s de fala clara na voz que deseja clonar.</p>
 
       <form id="voice-form">
@@ -172,42 +727,49 @@
         <input type="text" id="v-name" placeholder="ex.: minha-voz" required />
 
         <label for="v-file">Áudio de referência</label>
-        <div class="drop" id="drop">
+        <!-- <label for> nativo: o clique e o teclado já funcionam sem JS. O input
+             real fica invisível (sr-only, não hidden) para continuar no Tab. -->
+        <label class="drop" for="v-file" id="drop">
           <b>Clique ou arraste</b> um arquivo de áudio aqui<br/>
-          <span style="font-size:12px">WAV · MP3 · FLAC · OGG · OPUS (WhatsApp) · M4A, máx. 50MB</span>
-          <input type="file" id="v-file" accept="audio/*,.opus,.oga,.ogg,.mp3,.wav,.flac,.m4a,.mp4" hidden />
-        </div>
-        <div class="files" id="v-file-name">Nenhum arquivo selecionado</div>
+          <span class="fmt" id="v-file-help">WAV · MP3 · FLAC · OGG · OPUS (WhatsApp) · M4A, máx. 50MB</span>
+          <input type="file" id="v-file" accept="audio/*,.opus,.oga,.ogg,.mp3,.wav,.flac,.m4a,.mp4"
+                 class="sr-only" />
+        </label>
+        <div class="files" id="v-file-name" aria-live="polite">Nenhum arquivo selecionado</div>
 
         <div class="consent">
-          <input type="checkbox" id="v-consent" aria-labelledby="v-consent-text" />
-          <span id="v-consent-text">Confirmo que <b>tenho permissão</b> para usar esta voz (ela é minha, ou obtive autorização). O app se recusa a operar sem esse consentimento.</span>
+          <input type="checkbox" id="v-consent" />
+          <label for="v-consent" id="v-consent-text">Confirmo que <b>tenho permissão</b> para usar esta voz
+            (ela é minha, ou obtive autorização). O app se recusa a operar sem esse
+            consentimento.</label>
         </div>
 
         <button class="btn full" id="v-submit" type="submit">Registrar voz</button>
       </form>
 
-      <label style="margin-top:22px">Vozes registradas</label>
-      <div class="voices" id="voices"><div class="empty">Carregando…</div></div>
+      <label id="lbl-voices">Vozes registradas</label>
+      <div class="voices" id="voices" aria-labelledby="lbl-voices">
+        <div class="empty">Carregando…</div>
+      </div>
     </section>
 
     <!-- ==================== COLUNA 2: NARRAÇÃO ==================== -->
-    <section class="card">
-      <h2><span class="step">2</span> Narração</h2>
+    <section class="card" aria-labelledby="h-narr">
+      <h2 id="h-narr"><span class="step" aria-hidden="true">2</span> Narração</h2>
       <p class="sub">Escolha a voz, cole o roteiro e gere o áudio com legenda e proveniência.</p>
 
       <label for="n-voice">Voz</label>
       <select id="n-voice"><option value="">selecione uma voz</option></select>
 
-      <label for="n-text">Roteiro <span style="color:var(--mut);font-weight:400">(parágrafos separados por linha em branco)</span></label>
+      <label for="n-text">Roteiro <span class="hint">(parágrafos separados por linha em branco)</span></label>
       <textarea id="n-text" placeholder="Olá! Esta é uma narração na minha voz…&#10;&#10;Cada parágrafo vira um bloco de áudio."></textarea>
 
-      <div style="display:flex;gap:18px">
-        <div style="flex:1">
+      <div class="row2">
+        <div>
           <label for="n-tone">Tom</label>
           <select id="n-tone"></select>
         </div>
-        <div style="flex:1">
+        <div>
           <label for="n-blocks">Blocos</label>
           <select id="n-blocks">
             <option value="0">Por parágrafo</option>
@@ -217,31 +779,47 @@
         </div>
       </div>
 
-      <div style="display:flex;gap:18px">
-        <div style="flex:1">
+      <div class="row2">
+        <div>
           <label for="n-speed">Velocidade</label>
-          <div class="range"><input type="range" id="n-speed" min="0.25" max="4" step="0.05" value="1" /><span class="val" id="n-speed-v">1.00×</span></div>
+          <div class="range">
+            <input type="range" id="n-speed" min="0.25" max="4" step="0.05" value="1"
+                   aria-describedby="n-speed-v" />
+            <span class="val" id="n-speed-v">1.00×</span>
+          </div>
         </div>
-        <div style="flex:1">
+        <div>
           <label for="n-pause">Pausa (parágrafo)</label>
-          <div class="range"><input type="range" id="n-pause" min="0" max="2000" step="100" value="0" /><span class="val" id="n-pause-v">0 ms</span></div>
+          <div class="range">
+            <input type="range" id="n-pause" min="0" max="2000" step="100" value="0"
+                   aria-describedby="n-pause-v" />
+            <span class="val" id="n-pause-v">0 ms</span>
+          </div>
         </div>
       </div>
 
       <div class="pv">
-        <button class="btn ghost" id="n-preview" type="button">🔊 Pré-escuta</button>
-        <span class="pv-hint">ouve só a 1ª frase com o tom e a velocidade escolhidos. Rápido para experimentar antes de narrar o roteiro todo.</span>
+        <button class="btn ghost" id="n-preview" type="button"> Pré-escuta</button>
+        <span class="pv-hint">Ouve só a 1ª frase com o tom e a velocidade escolhidos —
+          rápido para experimentar antes de narrar o roteiro todo.</span>
       </div>
       <div class="pv-out" id="pv-out" style="display:none">
-        <audio id="pv-player" controls></audio>
+        <audio id="pv-player" controls aria-label="Pré-escuta da narração"></audio>
         <div class="files" id="pv-text"></div>
       </div>
 
       <button class="btn full" id="n-submit">Gerar narração</button>
 
-      <div class="prog" id="prog">
-        <div class="bar" id="bar"><i></i></div>
-        <div class="lbl"><span id="prog-msg">na fila…</span><span id="prog-elapsed">0s</span></div>
+      <div class="prog" id="prog" role="status" aria-live="polite">
+        <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+             aria-label="Progresso da narração"><i></i></div>
+        <div class="lbl">
+          <span id="prog-msg">na fila…</span>
+          <span class="lbl-time">
+            <span id="prog-elapsed">0s</span>
+            <span id="prog-eta" class="eta" title="Tempo estimado restante"></span>
+          </span>
+        </div>
         <div class="ctrls" id="ctrls" style="display:none">
           <button class="btn pause" id="c-pause">⏸ Pausar</button>
           <button class="btn warn" id="c-cancel">⏹ Cancelar</button>
@@ -249,7 +827,18 @@
       </div>
 
       <div class="result" id="result">
-        <audio id="player" controls></audio>
+        <canvas id="wave" class="wave" height="64" aria-hidden="true"></canvas>
+        <audio id="player" controls aria-label="Narração gerada"></audio>
+        <div class="play-row">
+          <div class="rate" role="group" aria-label="Velocidade de reprodução">
+            <button class="mini" data-rate="0.75" type="button">0,75×</button>
+            <button class="mini" data-rate="1" type="button" aria-pressed="true">1×</button>
+            <button class="mini" data-rate="1.25" type="button">1,25×</button>
+            <button class="mini" data-rate="1.5" type="button">1,5×</button>
+            <button class="mini" data-rate="2" type="button">2×</button>
+          </div>
+          <span class="rate-hint">revisão a 1,5× economiza metade do tempo</span>
+        </div>
         <div class="dls">
           <a class="dl" id="dl-wav" download>⬇ WAV</a>
           <a class="dl" id="dl-mp3" download>⬇ MP3</a>
@@ -257,36 +846,52 @@
           <a class="dl" id="dl-prov" download>⬇ Proveniência</a>
         </div>
         <div id="blocks-wrap" style="display:none">
-          <label style="margin-top:16px">Blocos: ouça cada um e refaça só o que precisar</label>
-          <div class="blk-list" id="blk-list"></div>
+          <label id="lbl-blocks">Blocos: ouça cada um e refaça só o que precisar</label>
+          <div class="blk-list" id="blk-list" aria-labelledby="lbl-blocks"></div>
         </div>
-        <div class="note">⚠️ Áudio <b>sintético</b>: gerado por clonagem de voz, não é gravação real. A marca de proveniência acompanha cada arquivo.</div>
+        <div class="note">⚠️ Áudio <b>sintético</b>: gerado por clonagem de voz, não é
+          gravação real. A marca de proveniência acompanha cada arquivo.</div>
       </div>
     </section>
   </div>
 
   <!-- ==================== HISTÓRICO ==================== -->
-  <section class="card" style="margin-top:22px">
-    <h2><span class="step">↺</span> Histórico</h2>
+  <section class="card" style="margin-top:18px" aria-labelledby="h-hist">
+    <h2 id="h-hist"><span class="step" aria-hidden="true">↺</span> Histórico</h2>
     <p class="sub">Narrações concluídas, inclusive as de execuções anteriores. Ficam salvas em
       <code>out/web/</code>, então reiniciar o servidor não apaga nada.</p>
-    <div class="hist-list" id="hist-list"><div class="empty">Carregando…</div></div>
+    <div class="hist-bar" id="hist-bar" hidden>
+      <input type="search" id="hist-q" placeholder="Filtrar por voz, tom ou texto…"
+             aria-label="Filtrar narrações do histórico" />
+      <a class="dl" id="hist-zip" href="/api/history/export" download
+         title="ZIP com áudios, SRT e blocos de todas as narrações concluídas">⬇ Tudo (ZIP)</a>
+    </div>
+    <div class="hist-list" id="hist-list" aria-labelledby="h-hist">
+      <div class="empty">Carregando…</div>
+    </div>
+    <div class="empty" id="hist-nohit" hidden>Nenhuma narração com esse filtro.</div>
   </section>
+
+  </main>
 
   <footer>Voice Clone · local & offline · licença CPML não-comercial (uso pessoal)</footer>
 </div>
 
-<div id="toasts"></div>
+<div id="toasts" aria-live="polite" aria-atomic="false"></div>
 
 <script>
 const $ = id => document.getElementById(id);
 let chosenFile = null;
 let pollTimer = null;
+// Áudio da amostra de voz (tocar sem recarregar a página; um só, pra não
+// empilhar reproduções se o usuário clicar em várias vozes).
+let voicePreview = null;
 
 // ------------------------------------------------------------ toast
 function toast(msg, type="info"){
   const t = document.createElement("div");
   t.className = "toast " + type;
+  t.setAttribute("role", type === "err" ? "alert" : "status");
   t.textContent = msg;
   $("toasts").appendChild(t);
   setTimeout(()=>{ t.style.opacity="0"; t.style.transition="opacity .4s"; setTimeout(()=>t.remove(),400); }, 4200);
@@ -307,7 +912,7 @@ async function loadVoices(){
   try{
     const d = await (await fetch("/api/voices")).json();
     const box=$("voices"), sel=$("n-voice");
-    box.innerHTML=""; 
+    box.innerHTML="";
     const keep = sel.value;
     sel.innerHTML = '<option value="">selecione uma voz</option>';
     if(d.voices.length===0){
@@ -316,20 +921,59 @@ async function loadVoices(){
       for(const v of d.voices){
         const row=document.createElement("div"); row.className="vrow";
         const dt=new Date(v.consent_timestamp);
-        row.innerHTML = `<div><div class="nm"></div><div class="mt">${v.reference_count} amostra(s) · ${dt.toLocaleDateString("pt-BR")}</div></div><span class="tag">✓ consentido</span>`;
+        row.innerHTML = `<div><div class="nm"></div><div class="mt">${v.reference_count} amostra(s) · ${dt.toLocaleDateString("pt-BR")}</div></div>`+
+          `<div class="vacts"><button class="mini" type="button">🔊 Ouvir</button>`+
+          `<span class="tag">✓ consentido</span></div>`;
         row.querySelector(".nm").textContent = v.name;
+        const play=row.querySelector("button");
+        play.setAttribute("aria-label",`Ouvir a amostra de ${v.name}`);
+        // Toca a MESMA amostra que o motor usa como base (endpoint /reference),
+        // então o que se ouve é o que a clonagem realmente recebeu.
+        play.onclick=()=>{
+          if(voicePreview && voicePreview.dataset.voice===v.name && !voicePreview.paused){
+            voicePreview.pause(); return;
+          }
+          if(!voicePreview){
+            voicePreview=new Audio();
+            voicePreview.addEventListener("ended",()=>{ voicePreview.dataset.voice=""; });
+          }
+          voicePreview.src=`/api/voices/${encodeURIComponent(v.name)}/reference`;
+          voicePreview.dataset.voice=v.name;
+          voicePreview.play().catch(()=>toast("Não foi possível tocar a amostra.","err"));
+        };
+        const del=document.createElement("button");
+        del.className="mini danger"; del.type="button"; del.textContent="Excluir";
+        del.setAttribute("aria-label",`Excluir a voz ${v.name}`);
+        del.onclick=async ()=>{
+          if(!confirm(`Excluir a voz "${v.name}"? As amostras saem do disco e não dá para desfazer.`)) return;
+          del.disabled=true;
+          try{
+            const r=await fetch("/api/voices/"+encodeURIComponent(v.name),{method:"DELETE"});
+            if(!r.ok){
+              const d=await r.json().catch(()=>({}));
+              toast(typeof d.detail==="string"?d.detail:"Não foi possível excluir a voz.","err");
+              del.disabled=false; return;
+            }
+            // Para a amostra tocando: o arquivo dela acabou de sair do disco.
+            if(voicePreview && voicePreview.dataset.voice===v.name){
+              voicePreview.pause(); voicePreview.removeAttribute("src"); voicePreview.dataset.voice="";
+            }
+            toast(`Voz "${v.name}" excluída.`);
+            await loadVoices();  // o <select> se limpa sozinho se o keep sumiu
+          }catch(err){ toast("Erro ao excluir a voz.","err"); del.disabled=false; }
+        };
+        row.querySelector(".vacts").appendChild(del);
         box.appendChild(row);
         const o=document.createElement("option"); o.value=v.name; o.textContent=v.name; sel.appendChild(o);
       }
     }
     if(keep && [...sel.options].some(o=>o.value===keep)) sel.value=keep;
-    $("eng-txt") && null;
   }catch(e){ $("voices").innerHTML='<div class="empty">Erro ao carregar vozes.</div>'; }
 }
 
 // ------------------------------------------------------------ upload
 const drop=$("drop"), fileInput=$("v-file");
-drop.addEventListener("click",()=>fileInput.click());
+// Clique e teclado já vêm do <label for="v-file"> — não duplicamos com .click().
 drop.addEventListener("dragover",e=>{e.preventDefault();drop.classList.add("over")});
 drop.addEventListener("dragleave",()=>drop.classList.remove("over"));
 drop.addEventListener("drop",e=>{e.preventDefault();drop.classList.remove("over");
@@ -473,6 +1117,29 @@ $("c-cancel").addEventListener("click", async ()=>{
   }catch(err){ toast(err.message,"err"); }
 });
 
+// ETA: com a taxa medida de blocos concluídos, projeta o que falta. Só faz
+// sentido depois do 1º bloco — antes, não há base empírica e o número chutado
+// engana mais do que ajuda. Em pausa não conta tempo ocioso.
+function etaText(j){
+  if(j.status==="paused") return "";
+  if(!(j.total_blocks>0 && j.completed_blocks>0)) return "";
+  const remaining=j.total_blocks-j.completed_blocks;
+  if(remaining<=0) return "";
+  const secsPerBlock=j.elapsed_seconds/j.completed_blocks;
+  const eta=Math.round(secsPerBlock*remaining);
+  if(!isFinite(eta)||eta<0) return "";
+  return "≈ " + fmtDur(eta) + " restantes";
+}
+
+function fmtDur(s){
+  s=Math.round(s);
+  if(s<60) return s+"s";
+  const m=Math.floor(s/60), r=s%60;
+  if(m<60) return m+"min"+(r?" "+r+"s":"");
+  const h=Math.floor(m/60);
+  return h+"h"+(m%60? " "+(m%60)+"min":"");
+}
+
 function poll(id){
   currentJob=id;
   clearInterval(pollTimer);
@@ -481,10 +1148,12 @@ function poll(id){
       const j=await (await fetch("/api/jobs/"+id)).json();
       $("prog-msg").textContent=j.message||j.status;
       $("prog-elapsed").textContent=Math.round(j.elapsed_seconds)+"s";
+      $("prog-eta").textContent=etaText(j);
       const bar=$("bar"), fill=bar.firstElementChild;
       if(j.status==="done"){
         clearInterval(pollTimer); bar.classList.remove("indet");
         fill.style.width="100%";
+        bar.setAttribute("aria-valuenow","100");
         $("ctrls").style.display="none";
         showResult(id, j);
       } else if(j.status==="error" || j.status==="cancelled"){
@@ -502,7 +1171,9 @@ function poll(id){
         else { $("c-pause").dataset.paused="0"; $("c-pause").textContent="⏸ Pausar"; }
         if(j.total_blocks>0 && j.completed_blocks>0){
           bar.classList.remove("indet");
-          fill.style.width=Math.round(100*j.completed_blocks/j.total_blocks)+"%";
+          const pct=Math.round(100*j.completed_blocks/j.total_blocks);
+          fill.style.width=pct+"%";
+          bar.setAttribute("aria-valuenow",String(pct));
         } else { bar.classList.add("indet"); }
       }
     }catch(e){ /* rede instável: tenta de novo */ }
@@ -520,10 +1191,11 @@ async function loadBlocks(id){
       const secs=(b.duration_ms/1000).toFixed(1);
       row.innerHTML=`<span class="idx">${b.index+1}</span><span class="tx"></span>`+
         `<span class="du">${secs}s</span>`+
-        `<a class="pl" title="Ouvir bloco" href="${b.audio}" target="_blank">▶</a>`+
-        `<button class="re">Refazer</button>`;
+        `<a class="mini pl" title="Ouvir bloco" href="${b.audio}" target="_blank" aria-label="Ouvir bloco ${b.index+1}">▶</a>`+
+        `<button class="mini">Refazer</button>`;
       row.querySelector(".tx").textContent=b.text;
-      const reBtn=row.querySelector(".re");
+      const reBtn=row.querySelector("button");
+      reBtn.setAttribute("aria-label",`Refazer bloco ${b.index+1}`);
       reBtn.addEventListener("click",()=>regenerateBlock(id,b.index,reBtn));
       list.appendChild(row);
     }
@@ -553,8 +1225,32 @@ function showResult(id,j){
   $("n-submit").disabled=false; $("n-submit").textContent="Gerar narração";
   $("ctrls").style.display="none";
   toast("Narração concluída! 🎉","ok");
+  notifyDone(j);
+  drawWave("/api/files/"+id+"/mp3");
   loadBlocks(id);
   loadHistory();   // aparece no histórico sem precisar recarregar a página
+}
+
+// Notificação do sistema: uma narração longa leva minutos, então dá pra
+// abandonar a aba e voltar quando o áudio estiver pronto. Pede permissão só
+// no primeiro uso; se negada, seguimos só com o toast (nunca insiste).
+function notifyDone(j){
+  if(typeof Notification==="undefined") return;
+  if(Notification.permission!=="granted") return;
+  const secs=j.result && j.result.duration_ms ? Math.round(j.result.duration_ms/1000) : 0;
+  const body = secs
+    ? `Áudio de ${secs}s pronto em ${$("n-voice").value||"sua voz"}.`
+    : "O áudio da narração está pronto para ouvir.";
+  try{ new Notification("Voice Clone — narração concluída",{body}); }catch(e){ /* sem permissão */ }
+}
+
+// Pede permissão uma vez, no primeiro clique do usuário (regra dos browsers:
+// precisa virar de interação). Falhar aqui é silencioso: o app funciona igual.
+function askNotifyPermission(){
+  if(typeof Notification==="undefined") return;
+  if(Notification.permission==="default"){
+    Notification.requestPermission().catch(()=>{});
+  }
 }
 
 // ------------------------------------------------------------ histórico
@@ -564,11 +1260,12 @@ async function loadHistory(){
     const d=await (await fetch("/api/history")).json();
     if(!d.jobs.length){
       box.innerHTML='<div class="empty">Nenhuma narração ainda. Gere a primeira acima.</div>';
+      $("hist-bar").hidden=true; $("hist-nohit").hidden=true;
       return;
     }
     box.innerHTML="";
     for(const h of d.jobs){
-      const meta=[h.voice, h.tone && h.tone!=="neutro" ? "tom "+h.tone : null,
+      const meta=[h.voice, h.tone ? "tom "+(h.tone_label||h.tone) : null,
         h.block_count ? h.block_count+" bloco(s)" : null,
         h.duration_ms ? Math.round(h.duration_ms/1000)+"s" : null,
         new Date(h.started_at*1000).toLocaleString("pt-BR")].filter(Boolean).join(" · ");
@@ -582,9 +1279,12 @@ async function loadHistory(){
         (h.recovered ? "(roteiro não registrado neste job)" : "(roteiro vazio)");
       const s=document.createElement("span"); s.textContent=meta;
       tx.append(b,s);
+      // Chave do filtro: voz + tom + blocos + data + trecho do roteiro.
+      row.dataset.busca=(meta+" "+b.textContent).toLowerCase();
 
       const acts=document.createElement("div"); acts.className="acts";
-      const play=document.createElement("button"); play.className="re"; play.textContent="▶ Ouvir";
+      const play=document.createElement("button"); play.className="mini"; play.textContent="▶ Ouvir";
+      play.setAttribute("aria-label","Ouvir narração do histórico");
       play.onclick=()=>{
         // Toca a narração antiga e aponta os downloads/blocos para ela.
         $("player").src=h.mp3;
@@ -597,18 +1297,334 @@ async function loadHistory(){
       mp3.download=""; mp3.textContent="⬇ MP3";
       const srt=document.createElement("a"); srt.className="dl"; srt.href=h.srt;
       srt.download=""; srt.textContent="⬇ SRT";
-      acts.append(play,mp3,srt);
+      const del=document.createElement("button"); del.className="mini danger";
+      del.textContent="Excluir";
+      del.setAttribute("aria-label","Excluir narração do histórico");
+      del.onclick=async ()=>{
+        if(!confirm("Excluir esta narração? O áudio sai do disco e não dá para desfazer.")) return;
+        del.disabled=true;
+        try{
+          const r=await fetch("/api/history/"+encodeURIComponent(h.id),{method:"DELETE"});
+          if(!r.ok){
+            const d=await r.json().catch(()=>({}));
+            toast(typeof d.detail==="string"?d.detail:"Não foi possível excluir.","err");
+            del.disabled=false; return;
+          }
+          // Se a área de resultado aponta para este áudio, some com ela: o
+          // player guardaria um src que acabou de sumir do disco.
+          if($("dl-wav").getAttribute("href")===h.wav){
+            $("player").pause(); $("player").removeAttribute("src");
+            $("blk-list").innerHTML="";
+            $("result").classList.remove("on");
+          }
+          toast("Narração excluída.");
+          loadHistory();
+        }catch(e){ toast("Erro ao excluir.","err"); del.disabled=false; }
+      };
+      acts.append(play,mp3,srt,del);
 
       row.append(tx,acts); box.appendChild(row);
     }
+    $("hist-bar").hidden=false;
+    applyHistFilter();
   }catch(e){ box.innerHTML='<div class="empty">Erro ao carregar o histórico.</div>'; }
 }
 
+// Filtro do histórico: esconde as linhas fora do termo (busca em voz, tom,
+// data e trecho do roteiro). Roda a cada tecla e a cada recarga da lista.
+function applyHistFilter(){
+  const termo=($("hist-q").value||"").trim().toLowerCase();
+  const linhas=document.querySelectorAll("#hist-list .hrow");
+  let visiveis=0;
+  linhas.forEach(r=>{
+    const ok=!termo||(r.dataset.busca||"").includes(termo);
+    r.style.display=ok?"":"none";
+    if(ok) visiveis++;
+  });
+  $("hist-nohit").hidden=!(termo&&linhas.length&&!visiveis);
+}
+$("hist-q").addEventListener("input",applyHistFilter);
+
+// ------------------------------------------------------------ select custom
+// No Windows o popup nativo do <select> segue o tema do sistema e ignora o
+// color-scheme da página, então saía claro dentro do app escuro — e não há
+// CSS que resolva isso. Escondemos o <select> (que continua dono do valor,
+// então loadVoices/loadTones e o resto do JS seguem sem mudança) e
+// desenhamos o listbox aqui, com teclado completo e texto longo quebrando
+// linha (o menu de tons não cabe no popup nativo).
+function enhanceSelect(sel){
+  const CARET='<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path fill="currentColor" d="M6 8.5 1.5 4h9z"/></svg>';
+
+  const wrap=document.createElement("div");
+  wrap.className="sel";
+  sel.parentNode.insertBefore(wrap,sel);
+  wrap.appendChild(sel);
+  sel.classList.add("sel-native");
+
+  const btn=document.createElement("button");
+  btn.type="button";
+  btn.className="sel-btn";
+  btn.setAttribute("aria-haspopup","listbox");
+  btn.setAttribute("aria-controls",sel.id+"-list");
+
+  const pop=document.createElement("div");
+  pop.className="sel-pop";
+  pop.id=sel.id+"-list";
+  pop.setAttribute("role","listbox");
+  pop.hidden=true;
+
+  wrap.append(btn,pop);
+
+  let items=[],cur=-1;
+
+  function syncBtn(){
+    const o=sel.selectedOptions[0];
+    btn.textContent=o?o.textContent:"";
+    const cap=document.createElement("span");
+    cap.className="cap";cap.innerHTML=CARET;
+    btn.appendChild(cap);
+    btn.classList.toggle("ph",!o||o.value==="");
+  }
+
+  // Sempre lê do <select> real: options podem chegar depois (loadVoices e
+  // loadTones rodam no init), então nunca guardamos estado duplicado.
+  function render(){
+    pop.innerHTML="";items=[];
+    Array.from(sel.options).forEach((o,i)=>{
+      const it=document.createElement("div");
+      it.className="sel-opt";
+      it.id=sel.id+"-opt-"+i;
+      it.setAttribute("role","option");
+      it.textContent=o.textContent;
+      const on=o.value===sel.value;
+      it.setAttribute("aria-selected",on?"true":"false");
+      if(on) it.classList.add("on");
+      it.addEventListener("click",()=>choose(i));
+      pop.appendChild(it);
+      items.push(it);
+    });
+    syncBtn();
+  }
+
+  function mark(){
+    items.forEach((it,i)=>it.classList.toggle("cur",i===cur));
+    if(cur>=0){
+      btn.setAttribute("aria-activedescendant",items[cur].id);
+      items[cur].scrollIntoView({block:"nearest"});
+    } else btn.removeAttribute("aria-activedescendant");
+  }
+  function open(){
+    render();
+    pop.hidden=false;
+    btn.setAttribute("aria-expanded","true");
+    cur=Math.max(0,sel.selectedIndex);
+    mark();
+    document.addEventListener("mousedown",onOutside,true);
+  }
+  function close(focusBtn){
+    pop.hidden=true;
+    btn.setAttribute("aria-expanded","false");
+    btn.removeAttribute("aria-activedescendant");
+    document.removeEventListener("mousedown",onOutside,true);
+    if(focusBtn) btn.focus();
+  }
+  function onOutside(e){ if(!wrap.contains(e.target)) close(false); }
+  function choose(i){
+    const o=sel.options[i];
+    if(!o) return;
+    sel.value=o.value;
+    sel.dispatchEvent(new Event("change",{bubbles:true}));
+    syncBtn();
+    close(true);
+  }
+
+  btn.addEventListener("click",()=>pop.hidden?open():close(true));
+  btn.addEventListener("keydown",e=>{
+    const k=e.key;
+    if(pop.hidden){
+      if(k==="ArrowDown"||k==="ArrowUp"||k==="Enter"||k===" "){e.preventDefault();open();}
+      return;
+    }
+    if(k==="ArrowDown"){e.preventDefault();cur=Math.min(items.length-1,cur+1);mark();}
+    else if(k==="ArrowUp"){e.preventDefault();cur=Math.max(0,cur-1);mark();}
+    else if(k==="Home"){e.preventDefault();cur=0;mark();}
+    else if(k==="End"){e.preventDefault();cur=items.length-1;mark();}
+    else if(k==="Enter"||k===" "){e.preventDefault();choose(cur);}
+    else if(k==="Escape"){e.preventDefault();close(true);}
+    else if(k==="Tab"){close(false);}
+    // type-ahead: salta pra próxima opção que começa com a tecla digitada.
+    else if(k.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+      const ch=k.toLowerCase();
+      for(let n=0;n<items.length;n++){
+        const i=(cur+1+n)%items.length;
+        if(items[i].textContent.trim().toLowerCase().startsWith(ch)){cur=i;mark();break;}
+      }
+    }
+  });
+
+  // loadVoices/loadTones trocam as options e depois fazem sel.value = ....
+  // Observamos a lista de filhos pra re-sincronizar o rótulo, e interceptamos
+  // o setter de .value porque atribuição programática não dispara change.
+  // O <label for="n-..."> aponta pro <select> escondido; sem isto, clicar no
+  // rótulo "Voz"/"Tom" não faz nada visível. Redirecionamos o label pro botão.
+  document.querySelectorAll('label[for="'+sel.id+'"]').forEach(lab=>{
+    lab.addEventListener("click",e=>{ e.preventDefault(); btn.focus(); if(pop.hidden) open(); });
+    lab.style.cursor="pointer";
+  });
+
+  new MutationObserver(syncBtn).observe(sel,{childList:true,subtree:true});
+  const desc=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value");
+  Object.defineProperty(sel,"value",{
+    get(){return desc.get.call(this);},
+    set(v){desc.set.call(this,v);syncBtn();},
+    configurable:true
+  });
+
+  render();
+}
+
+// ------------------------------------------------------------ player
+// Forma de onda: decodifica o próprio MP3 no cliente (Web Audio) e desenha num
+// canvas. É trabalho do navegador, zero chamada de rede extra e zero custo na
+// síntese — o áudio já foi baixado pro <audio>. Clicar na onda busca.
+const player=$("player"), wave=$("wave");
+let wavePeaks=null, waveDur=0;
+
+async function drawWave(url){
+  try{
+    const buf=await (await fetch(url)).arrayBuffer();
+    const ac=drawWave.ac || (drawWave.ac=new (window.AudioContext||window.webkitAudioContext)());
+    const audio=await ac.decodeAudioData(buf);
+    // Largura 0 significa canvas oculto (display:none no .result). Desenhar com
+    // 0 destruiria o canvas silenciosamente; melhor pular — o <audio> nativo já
+    // basta e uma chamada seguinte com o elemento visível refaz.
+    const cssW=wave.clientWidth;
+    if(!cssW) return;
+    const ch=audio.getChannelData(0);
+    const W=wave.width=cssW*Math.min(2,window.devicePixelRatio||1);
+    const H=wave.height=64*Math.min(2,window.devicePixelRatio||1);
+    const step=Math.max(1,Math.floor(ch.length/W));
+    const peaks=new Float32Array(W);
+    for(let i=0;i<W;i++){
+      let mx=0;
+      const start=i*step, end=Math.min(ch.length,start+step);
+      for(let j=start;j<end;j+=Math.max(1,Math.floor(step/64))){
+        const v=Math.abs(ch[j]); if(v>mx) mx=v;
+      }
+      peaks[i]=mx;
+    }
+    wavePeaks=peaks; waveDur=audio.duration;
+    paintWave(0);
+  }catch(e){
+    // Sem Web Audio ou decode falhou: a onda é enfeite, o player nativo basta.
+    wave.style.display="none";
+  }
+}
+
+// Cor do acento para a onda: vem do CSS, porque o tema pode trocar no meio
+// do playback. Atualizada em refreshAcc() (init + troca de tema).
+let waveAcc="#346bf1";
+let waveRest="rgba(255,255,255,.18)";
+
+function paintWave(progress){
+  if(!wavePeaks) return;
+  const ctx=wave.getContext("2d");
+  const W=wave.width, H=wave.height, mid=H/2;
+  ctx.clearRect(0,0,W,H);
+  const bars=wavePeaks.length, bw=W/bars;
+  for(let i=0;i<bars;i++){
+    const h=Math.max(1,wavePeaks[i]*H*0.92);
+    ctx.fillStyle = (i/bars)<progress ? waveAcc : waveRest;
+    ctx.fillRect(i*bw, mid-h/2, Math.max(1,bw-0.6), h);
+  }
+}
+
+// Pinta a progressão junto do playback (uma vez por frame, só quando toca).
+let waveRaf=null;
+function trackWave(){
+  if(player.paused){ waveRaf=null; return; }
+  paintWave(waveDur ? player.currentTime/waveDur : 0);
+  waveRaf=requestAnimationFrame(trackWave);
+}
+player.addEventListener("play",()=>{ if(!waveRaf) waveRaf=requestAnimationFrame(trackWave); });
+player.addEventListener("pause",()=>{ if(wavePeaks) paintWave(waveDur?player.currentTime/waveDur:0); });
+player.addEventListener("seeked",()=>{ if(wavePeaks) paintWave(waveDur?player.currentTime/waveDur:0); });
+wave.addEventListener("click",e=>{
+  if(!wavePeaks||!waveDur) return;
+  const r=wave.getBoundingClientRect();
+  player.currentTime=((e.clientX-r.left)/r.width)*waveDur;
+});
+
+// Velocidade de revisão. `preservesPitch` mantém o tom ao acelerar, senão a
+// voz fica "chipmunk" e não dá pra julgar a qualidade da clonagem.
+document.querySelectorAll(".rate [data-rate]").forEach(b=>{
+  b.addEventListener("click",()=>{
+    const r=parseFloat(b.dataset.rate);
+    player.playbackRate=r;
+    try{ player.preservesPitch=true; }catch(e){ /* Safari antigo */ }
+    document.querySelectorAll(".rate [data-rate]").forEach(o=>
+      o.setAttribute("aria-pressed", o===b ? "true":"false"));
+  });
+});
+
+// Ctrl+Enter narra: atalho pra quem escreve o roteiro e não quer tirar a mão
+// do teclado. Ignora se o foco está em botão/checkbox (Enter já tem função lá).
+document.addEventListener("keydown",e=>{
+  if(!(e.ctrlKey&&e.key==="Enter")) return;
+  const t=e.target;
+  if(t && (t.tagName==="BUTTON"||t.type==="checkbox")) return;
+  e.preventDefault();
+  $("n-submit").click();
+  // Primeira interação real do usuário: é aqui que os browsers permitem pedir
+  // permissão de notificação.
+  askNotifyPermission();
+});
+
 // ------------------------------------------------------------ init
+// Os 3 selects viram dropdowns customizados antes do init popular as options.
+["n-voice","n-tone","n-blocks"].forEach(id=>enhanceSelect($(id)));
+
+// ── Tema ──────────────────────────────────────────────────────────────
+// Troca só o atributo em <html>: quem pinta é o CSS de sempre (custo
+// zero) e o localStorage faz a escolha sobreviver a recarregar a página.
+// "auto" guarda a escolha "segue o sistema" e resolve para clara/escuro
+// na hora de pintar — assim o botão certo continua aceso e trocar o
+// modo do Windows reflete ao vivo.
+const THEME_KEY="vc-tema";
+const mqSystemLight=matchMedia("(prefers-color-scheme: light)");
+function refreshAcc(){
+  // O canvas da onda pinta com a cor do acento do tema vigente.
+  waveAcc=getComputedStyle(document.documentElement).getPropertyValue("--acc").trim()||"#346bf1";
+  waveRest=getComputedStyle(document.documentElement).getPropertyValue("--wave-rest").trim()||"rgba(255,255,255,.18)";
+}
+function applyTheme(theme){
+  const t=theme||"";
+  const resolucao=t==="auto" ? (mqSystemLight.matches?"clara":"") : t;
+  if(resolucao) document.documentElement.setAttribute("data-theme",resolucao);
+  else document.documentElement.removeAttribute("data-theme");
+  document.querySelectorAll(".theme-btn").forEach(b=>{
+    b.setAttribute("aria-pressed",String((b.dataset.theme||"")===t));
+  });
+  refreshAcc();
+}
+function storedTheme(){ try{ return localStorage.getItem(THEME_KEY)||""; }catch(e){ return ""; } }
+mqSystemLight.addEventListener("change",()=>{ if(storedTheme()==="auto") applyTheme("auto"); });
+document.querySelectorAll(".theme-btn").forEach(b=>{
+  b.addEventListener("click",()=>{
+    const t=b.dataset.theme||"";
+    applyTheme(t);
+    try{ t?localStorage.setItem(THEME_KEY,t):localStorage.removeItem(THEME_KEY); }catch(e){}
+  });
+});
+try{ applyTheme(localStorage.getItem(THEME_KEY)||""); }catch(e){ applyTheme(""); }
+
 (async function init(){
   await Promise.all([loadStatus(), loadVoices(), loadTones(), loadHistory()]);
   fetch("/api/warmup",{method:"POST"}).catch(()=>{});
-  setInterval(loadStatus, 4000);
+  // Com a aba escondida não vale perguntar ao servidor: cada pergunta custa
+  // wakeup e o estado não muda por causa da aba. Ao voltar, atualiza na hora.
+  setInterval(()=>{ if(!document.hidden) loadStatus(); }, 4000);
+  document.addEventListener("visibilitychange",()=>{ if(!document.hidden) loadStatus(); });
 })();
 </script>
 </body>

@@ -82,7 +82,7 @@ def main() -> int:
         job = _wait(client, job_id, "pontos+tom")
         print(
             f"  done: blocos={job['result']['block_count']} "
-            f"duração={job['result']['duration_ms']/1000:.1f}s",
+            f"duração={job['result']['duration_ms'] / 1000:.1f}s",
             flush=True,
         )
 
@@ -100,8 +100,11 @@ def main() -> int:
 
         # A proveniência deve registrar o tom aplicado.
         prov = json.loads(client.get(f"/api/files/{job_id}/provenance").text)
-        print(f"  proveniência: tone={prov['tone']} pitch={prov['tone_pitch']} "
-              f"eff_speed={prov['effective_speed']}", flush=True)
+        print(
+            f"  proveniência: tone={prov['tone']} pitch={prov['tone_pitch']} "
+            f"eff_speed={prov['effective_speed']}",
+            flush=True,
+        )
         if prov["tone"] != "dramatico" or prov["tone_pitch"] != 0.87:
             print("[ERRO] tom não registrado na proveniência", flush=True)
             return 1
@@ -131,7 +134,7 @@ def main() -> int:
 
     print(
         f"\nOK: features novas validadas de ponta a ponta com o motor real em "
-        f"{time.monotonic()-t0:.1f}s.",
+        f"{time.monotonic() - t0:.1f}s.",
         flush=True,
     )
     return 0

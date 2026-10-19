@@ -16,15 +16,17 @@ from voice_clone.cli import app
 runner = CliRunner()
 
 
-def _add_voice(
-    tmp_path: Path, make_wav: Callable[..., Path], *, consent: bool = True
-) -> Result:
+def _add_voice(tmp_path: Path, make_wav: Callable[..., Path], *, consent: bool = True) -> Result:
     ref = make_wav("ref.wav")
     args = [
-        "voice", "add",
-        "--name", "eu",
-        "--audio", str(ref),
-        "--data-dir", str(tmp_path / "vozes"),
+        "voice",
+        "add",
+        "--name",
+        "eu",
+        "--audio",
+        str(ref),
+        "--data-dir",
+        str(tmp_path / "vozes"),
     ]
     if consent:
         args.append("--consent")
@@ -46,11 +48,15 @@ class TestVoiceAdd:
         result = runner.invoke(
             app,
             [
-                "voice", "add",
-                "--name", "eu",
-                "--audio", str(fake),
+                "voice",
+                "add",
+                "--name",
+                "eu",
+                "--audio",
+                str(fake),
                 "--consent",
-                "--data-dir", str(tmp_path / "vozes"),
+                "--data-dir",
+                str(tmp_path / "vozes"),
             ],
         )
         assert result.exit_code != 0
@@ -61,9 +67,7 @@ class TestNarrate:
         _add_voice(tmp_path, make_wav, consent=True)
         return tmp_path / "vozes"
 
-    def test_voz_nao_registrada_falha(
-        self, tmp_path: Path, make_wav: Callable[..., Path]
-    ) -> None:
+    def test_voz_nao_registrada_falha(self, tmp_path: Path, make_wav: Callable[..., Path]) -> None:
         data_dir = tmp_path / "vozes"
         script = tmp_path / "roteiro.md"
         script.write_text("Texto.", encoding="utf-8")
@@ -71,18 +75,21 @@ class TestNarrate:
             app,
             [
                 "narrate",
-                "--voice", "fantasma",
-                "--script", str(script),
-                "--out", str(tmp_path / "out"),
-                "--data-dir", str(data_dir),
-                "--engine", "fake",
+                "--voice",
+                "fantasma",
+                "--script",
+                str(script),
+                "--out",
+                str(tmp_path / "out"),
+                "--data-dir",
+                str(data_dir),
+                "--engine",
+                "fake",
             ],
         )
         assert result.exit_code != 0
 
-    def test_fluxo_completo_fake_ok(
-        self, tmp_path: Path, make_wav: Callable[..., Path]
-    ) -> None:
+    def test_fluxo_completo_fake_ok(self, tmp_path: Path, make_wav: Callable[..., Path]) -> None:
         data_dir = self._seed_voice(tmp_path, make_wav)
         script = tmp_path / "roteiro.md"
         script.write_text("Um parágrafo.\n\nDois parágrafo.", encoding="utf-8")
@@ -91,11 +98,16 @@ class TestNarrate:
             app,
             [
                 "narrate",
-                "--voice", "eu",
-                "--script", str(script),
-                "--out", str(out),
-                "--data-dir", str(data_dir),
-                "--engine", "fake",
+                "--voice",
+                "eu",
+                "--script",
+                str(script),
+                "--out",
+                str(out),
+                "--data-dir",
+                str(data_dir),
+                "--engine",
+                "fake",
             ],
         )
         assert result.exit_code == 0
@@ -103,19 +115,22 @@ class TestNarrate:
         assert list(out.glob("*.wav"))
         assert list(out.glob("*.srt"))
 
-    def test_script_inexistente_falha(
-        self, tmp_path: Path, make_wav: Callable[..., Path]
-    ) -> None:
+    def test_script_inexistente_falha(self, tmp_path: Path, make_wav: Callable[..., Path]) -> None:
         data_dir = self._seed_voice(tmp_path, make_wav)
         result = runner.invoke(
             app,
             [
                 "narrate",
-                "--voice", "eu",
-                "--script", str(tmp_path / "nao-existe.md"),
-                "--out", str(tmp_path / "out"),
-                "--data-dir", str(data_dir),
-                "--engine", "fake",
+                "--voice",
+                "eu",
+                "--script",
+                str(tmp_path / "nao-existe.md"),
+                "--out",
+                str(tmp_path / "out"),
+                "--data-dir",
+                str(data_dir),
+                "--engine",
+                "fake",
             ],
         )
         assert result.exit_code != 0
@@ -138,11 +153,16 @@ class TestNarrate:
             app,
             [
                 "narrate",
-                "--voice", "eu",
-                "--script", str(script),
-                "--out", str(tmp_path / "out"),
-                "--data-dir", str(data_dir),
-                "--engine", "fake",
+                "--voice",
+                "eu",
+                "--script",
+                str(script),
+                "--out",
+                str(tmp_path / "out"),
+                "--data-dir",
+                str(data_dir),
+                "--engine",
+                "fake",
             ],
         )
         assert result.exit_code != 0
@@ -160,12 +180,18 @@ class TestNarrate:
         script.write_text("Texto.", encoding="utf-8")
         base = [
             "narrate",
-            "--voice", "eu",
-            "--script", str(script),
-            "--out", str(tmp_path / "out"),
-            "--data-dir", str(data_dir),
-            "--engine", "fake",
-            "--rate-limit", "1",
+            "--voice",
+            "eu",
+            "--script",
+            str(script),
+            "--out",
+            str(tmp_path / "out"),
+            "--data-dir",
+            str(data_dir),
+            "--engine",
+            "fake",
+            "--rate-limit",
+            "1",
         ]
         # 1ª execução: dentro do limite → ok.
         first = runner.invoke(app, base)

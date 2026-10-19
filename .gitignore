@@ -41,3 +41,9 @@ Thumbs.db
 *.log
 .idea/
 .vscode/
+
+# --- Skills pessoais e de terceiros (não são parte do app) ---
+Minha-Skill-Seguranca/
+agent-skills/
+humanizer/
+security_report.md

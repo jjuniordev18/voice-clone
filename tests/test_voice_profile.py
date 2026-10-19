@@ -85,6 +85,40 @@ class TestAddVoice:
             store.add_voice(name="eu", audios=[], consent=True)
 
 
+class TestRemoveVoice:
+    def test_apaga_perfil_e_amostras(self, store: VoiceStore, valid_wav: Path) -> None:
+        store.add_voice(name="eu", audios=[valid_wav], consent=True)
+
+        perfil = store.remove_voice("eu")
+
+        assert perfil.name == "eu"
+        assert not (store.root / "eu.json").exists()
+        assert not (store.root / "eu").exists()
+        assert store.list_voices() == []
+        # segunda exclusão falha fechada, não apaga nada de novo
+        with pytest.raises(ValidationError, match="não registrada"):
+            store.remove_voice("eu")
+
+    def test_traversal_nao_escapa_da_store(self, store: VoiceStore, valid_wav: Path) -> None:
+        store.add_voice(name="eu", audios=[valid_wav], consent=True)
+
+        with pytest.raises(ValidationError):
+            store.remove_voice("../../etc")
+
+        assert (store.root / "eu.json").is_file()  # a voz de verdade ficou
+
+    def test_estado_interno_sobrevive(self, store: VoiceStore, valid_wav: Path) -> None:
+        # `.ratelimit.json` é estado da store, não perfil: apagar a voz não pode
+        # zerar o limite, senão apagar/recriar viraria atalho do rate limit.
+        store.add_voice(name="eu", audios=[valid_wav], consent=True)
+        estado = store.root / ".ratelimit.json"
+        estado.write_text("{}", encoding="utf-8")
+
+        store.remove_voice("eu")
+
+        assert estado.is_file()
+
+
 # ---------------------------------------------------------------- get_voice / consent gate
 class TestConsentGate:
     def test_voz_registrada_retorna_perfil(self, store: VoiceStore, valid_wav: Path) -> None:
@@ -146,8 +180,6 @@ class TestPersistencia:
         # diretório. O glob("*.json") do pathlib pega ocultos; sem o filtro, o
         # list_voices tentava interpretar esse estado como perfil e quebrava.
         store.add_voice(name="eu", audios=[valid_wav], consent=True)
-        (store.root / ".ratelimit.json").write_text(
-            '{"eu": [1792254921.55083]}', encoding="utf-8"
-        )
+        (store.root / ".ratelimit.json").write_text('{"eu": [1792254921.55083]}', encoding="utf-8")
         names = {v.name for v in store.list_voices()}
         assert names == {"eu"}

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import threading
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -23,7 +24,56 @@ from voice_clone.security import ValidationError
 if TYPE_CHECKING:  # pragma: no cover
     pass
 
-__all__ = ["FakeSynthesizer", "Synthesizer", "XTTSSynthesizer"]
+__all__ = [
+    "FakeSynthesizer",
+    "SynthesisTimeoutError",
+    "Synthesizer",
+    "XTTSSynthesizer",
+    "format_failure",
+    "synth_timeout_seconds",
+]
+
+# Piso do timeout de UMA chamada de síntese. O default é generoso de propósito:
+# no XTTS-v2 real uma frase longa em CPU pode levar minutos, e um limite apertado
+# mataria narrações legítimas. O que queremos evitar é o job pendurado pra sempre.
+_SYNTH_TIMEOUT_DEFAULT_S = 1800.0
+
+
+class SynthesisTimeoutError(RuntimeError):
+    """A síntese excedeu o tempo limite e foi abandonada."""
+
+
+def synth_timeout_seconds() -> float:
+    """Timeout de uma chamada de síntese, em segundos (env sobreponível).
+
+    `VOICE_CLONE_SYNTH_TIMEOUT_S` permite apertar/afrouxar sem reinstall. Valor
+    não numérico ou <= 0 cai no default, então um typo não derruba o app.
+    """
+    raw = os.environ.get("VOICE_CLONE_SYNTH_TIMEOUT_S", "")
+    try:
+        value = float(raw) if raw.strip() else _SYNTH_TIMEOUT_DEFAULT_S
+    except ValueError:
+        return _SYNTH_TIMEOUT_DEFAULT_S
+    return value if value > 0 else _SYNTH_TIMEOUT_DEFAULT_S
+
+
+def format_failure(exc: BaseException, *, limit: int = 6) -> str:
+    """Monta a mensagem de erro com o tail do traceback do que falhou.
+
+    Sem isso uma falha de síntese vira só "falha inesperada: <Tipo>", e o
+    usuário não tem como diagnosticar. Devolvemos tipo + mensagem + as últimas
+    `limit` linhas do traceback, que é onde costuma estar a causa real.
+    """
+    header = f"{type(exc).__name__}: {exc}"
+    frames = traceback.format_exception(type(exc), exc, exc.__traceback__)
+    # A primeira linha é o header do traceback; pegamos o miolo e cortamos o rabi-
+    # cho: em erro de TTS o que interessa é o fundo da pilha, não as chamadas de
+    # infraestrutura do FastAPI.
+    body = [ln for ln in "".join(frames).splitlines() if ln.strip()]
+    tail = body[-limit:] if len(body) > limit else body
+    if not tail:
+        return header
+    return header + "\n" + "\n".join(tail)
 
 
 @runtime_checkable
@@ -116,6 +166,8 @@ class XTTSSynthesizer:
         # duplicidade. O lock protege o check-then-load; o dobro do check
         # evita contention.
         self._load_lock = threading.Lock()
+        # Motivo do envenenamento (timeout). Detalhe em `_synthesize_timed`.
+        self._poisoned: str | None = None
 
     def _ensure_loaded(self) -> object:
         """Carrega o modelo XTTS-v2 sob demanda. Falha fechada com instrução."""
@@ -150,6 +202,16 @@ class XTTSSynthesizer:
         """True se o modelo já está carregado (para a UI mostrar status)."""
         return self._tts is not None
 
+    @property
+    def poisoned(self) -> str | None:
+        """Motivo do envenenamento, se uma síntese estourou o timeout.
+
+        `None` = motor saudável. Uma síntese abandonada continua ocupando a CPU
+        (Python não mata thread), então recusamos trabalho novo em vez de
+        acumular threads zumbis numa máquina de 32 GB.
+        """
+        return self._poisoned
+
     def warmup(self) -> None:
         """Pré-carrega o modelo sob demanda (ex.: UI pode chamar ao iniciar)."""
         self._ensure_loaded()
@@ -165,6 +227,13 @@ class XTTSSynthesizer:
             raise ValidationError(
                 "XTTS-v2 precisa de pelo menos um áudio de referência para clonar a voz"
             )
+        if self._poisoned is not None:
+            # Recusa em vez de empilhar: a thread anterior ainda está na CPU.
+            raise SynthesisTimeoutError(
+                "O motor ficou ocupado demais e foi suspenso por segurança "
+                f"(última causa: {self._poisoned}). Reinicie o servidor para "
+                "liberar a CPU e voltar a narrar."
+            )
         tts = self._ensure_loaded()
         # Gera em um WAV temporário e carrega via pydub (mantém o retorno do
         # protocolo como AudioSegment, pronto para export em `export.py`).
@@ -172,13 +241,46 @@ class XTTSSynthesizer:
 
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp_path = Path(tmp.name)
+
+        # Timeout por thread: `tts_to_file` é uma chamada bloqueante em C que não
+        # expõe cancelamento, então a única forma de não deixar um job pendurado
+        # pra sempre é esperar com limite e reportar. A thread abandonada NÃO
+        # morre (limitação do CPython), por isso o envenenamento acima.
+        box: dict[str, AudioSegment] = {}
+        err: list[BaseException] = []
+
+        def _work() -> None:
+            try:
+                tts.tts_to_file(  # type: ignore[attr-defined]
+                    text=text,
+                    speaker_wav=[str(p) for p in reference_audios],
+                    language="pt",
+                    file_path=str(tmp_path),
+                )
+                box["audio"] = AudioSegment.from_wav(tmp_path)
+            except BaseException as exc:  # repassado à thread pai via `err`
+                err.append(exc)
+
+        timeout = synth_timeout_seconds()
+        worker = threading.Thread(target=_work, name="xtts-synth", daemon=True)
+        worker.start()
+        worker.join(timeout)
+
         try:
-            tts.tts_to_file(  # type: ignore[attr-defined]
-                text=text,
-                speaker_wav=[str(p) for p in reference_audios],
-                language="pt",
-                file_path=str(tmp_path),
-            )
-            return AudioSegment.from_wav(tmp_path)
+            if worker.is_alive():
+                self._poisoned = f"síntese de {len(text)} chars sem terminar em {timeout:.0f}s"
+                raise SynthesisTimeoutError(
+                    f"A síntese de {len(text)} caracteres não terminou em "
+                    f"{timeout:.0f}s e foi abandonada. O motor foi suspenso para "
+                    "não acumular trabalho; reinicie o servidor para liberar a CPU. "
+                    f"Aumente VOICE_CLONE_SYNTH_TIMEOUT_S se o texto for legítimo "
+                    f"e lento (atual: {timeout:.0f}s)."
+                )
+            if err:
+                raise err[0]
+            return box["audio"]
         finally:
+            # No timeout a thread ainda pode estar escrevendo o WAV; no Windows
+            # unlink de arquivo em uso falha, então toleramos e deixamos o SO
+            # limpar no reboot (o arquivo é temporário e pequeno).
             tmp_path.unlink(missing_ok=True)

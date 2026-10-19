@@ -6,6 +6,7 @@ stack (torch CPU + torchaudio + transformers 4.57 + torchcodec). O download
 
 Se você passar --speak <referencia.wav> --out <saida.wav>, também sintetiza.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -23,8 +24,7 @@ def main() -> int:
     ap.add_argument(
         "--text",
         default=(
-            "Olá! Esta é uma narração sintetizada na minha própria voz, "
-            "em português do Brasil."
+            "Olá! Esta é uma narração sintetizada na minha própria voz, em português do Brasil."
         ),
     )
     args = ap.parse_args()

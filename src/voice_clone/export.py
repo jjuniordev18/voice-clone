@@ -121,9 +121,7 @@ def generate_srt(blocks: Sequence[BlockResult]) -> str:
     return _render_srt(cues)
 
 
-def _apply_prosody(
-    audio: AudioSegment, speed: float, pitch: float = 1.0
-) -> AudioSegment:
+def _apply_prosody(audio: AudioSegment, speed: float, pitch: float = 1.0) -> AudioSegment:
     """Aplica velocidade (ffmpeg `atempo`) e tom (ffmpeg `rubberband`) numa passada.
 
     `atempo` cobre 0.5..2.0 por instância; encadeamos para intervalos maiores.
@@ -162,18 +160,12 @@ def _apply_prosody(
         return AudioSegment.from_wav(dst)
 
 
-def _validate_prosody(
-    speed: float, paragraph_pause_ms: int, pitch: float = 1.0
-) -> None:
+def _validate_prosody(speed: float, paragraph_pause_ms: int, pitch: float = 1.0) -> None:
     """Valida os parâmetros de prosódia na fronteira (falha fechada)."""
     if not (_MIN_SPEED <= speed <= _MAX_SPEED):
-        raise ValidationError(
-            f"velocidade fora do intervalo [{_MIN_SPEED}, {_MAX_SPEED}]: {speed}"
-        )
+        raise ValidationError(f"velocidade fora do intervalo [{_MIN_SPEED}, {_MAX_SPEED}]: {speed}")
     if paragraph_pause_ms < 0:
-        raise ValidationError(
-            f"pausa entre parágrafos não pode ser negativa: {paragraph_pause_ms}"
-        )
+        raise ValidationError(f"pausa entre parágrafos não pode ser negativa: {paragraph_pause_ms}")
     if not (_MIN_PITCH <= pitch <= _MAX_PITCH):
         raise ValidationError(
             f"tom (pitch) fora do intervalo [{_MIN_PITCH}, {_MAX_PITCH}]: {pitch}"
@@ -199,9 +191,7 @@ def export_narration(
     """
     preset = TONE_PRESETS.get(tone)
     if preset is None:
-        raise ValidationError(
-            f"tom desconhecido: {tone!r}, use um de {sorted(TONE_PRESETS)}"
-        )
+        raise ValidationError(f"tom desconhecido: {tone!r}, use um de {sorted(TONE_PRESETS)}")
     # Velocidade efetiva = velocidade do usuario x multiplicador do preset.
     effective_speed = speed * preset.speed
     _validate_prosody(effective_speed, paragraph_pause_ms, pitch=preset.pitch)
@@ -226,9 +216,7 @@ def export_narration(
 
         # Pausa absoluta entre parágrafos (não após o último bloco).
         if index > 0 and paragraph_pause_ms > 0:
-            silence = AudioSegment.silent(
-                duration=paragraph_pause_ms, frame_rate=audio.frame_rate
-            )
+            silence = AudioSegment.silent(duration=paragraph_pause_ms, frame_rate=audio.frame_rate)
             combined += silence
             cursor_ms += paragraph_pause_ms
 
@@ -245,8 +233,7 @@ def export_narration(
     tags = {
         "title": label,
         "comment": (
-            f"synthetic=true; voice={voice_name}; tone={preset.key}; "
-            f"generated={timestamp}"
+            f"synthetic=true; voice={voice_name}; tone={preset.key}; generated={timestamp}"
         ),
     }
     combined.export(mp3_path, format="mp3", tags=tags)
@@ -268,9 +255,7 @@ def export_narration(
         "paragraph_pause_ms": paragraph_pause_ms,
         "srt": srt_path.name,
     }
-    prov_path.write_text(
-        json.dumps(provenance, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    prov_path.write_text(json.dumps(provenance, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return ExportResult(
         wav_path=wav_path,

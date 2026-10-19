@@ -147,9 +147,7 @@ def validate_path_out(path: Path | str, *, base: Path) -> Path:
     try:
         candidate.relative_to(base_resolved)
     except ValueError as exc:
-        raise ValidationError(
-            f"caminho de saída fora do diretório permitido: {path}"
-        ) from exc
+        raise ValidationError(f"caminho de saída fora do diretório permitido: {path}") from exc
 
     if candidate == base_resolved:
         raise ValidationError("caminho de saída não pode ser o próprio diretório base")
@@ -172,9 +170,7 @@ def validate_script(text: str, *, max_chars: int = _MAX_SCRIPT_CHARS) -> str:
     if not text.strip():
         raise ValidationError("roteiro vazio")
     if len(text) > max_chars:
-        raise ValidationError(
-            f"roteiro excede o limite de {max_chars} caracteres ({len(text)})"
-        )
+        raise ValidationError(f"roteiro excede o limite de {max_chars} caracteres ({len(text)})")
     return text
 
 
@@ -228,9 +224,7 @@ class VoiceRateLimiter:
         if self._state_path is None:
             return
         self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        self._state_path.write_text(
-            json.dumps(self._events, ensure_ascii=False), encoding="utf-8"
-        )
+        self._state_path.write_text(json.dumps(self._events, ensure_ascii=False), encoding="utf-8")
 
     def check_and_record(self, voice: str, *, now: float | None = None) -> None:
         """Registra um evento para `voice`. Levanta RateLimitExceeded se estourar."""

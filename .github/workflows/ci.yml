@@ -13,6 +13,14 @@ jobs:
     name: lint + types + tests
     runs-on: ubuntu-latest
 
+    # Nunca baixar modelo em CI: a suíte usa FakeSynthesizer e o XTTS tem import
+    # lazy, então rede não é necessária. Offline também evita que uma mudança
+    # futura dispare um download silencioso de ~2 GB e estoure o tempo do job.
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      VOICE_CLONE_ENGINE: fake
+
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +46,6 @@ jobs:
 
       - name: Ruff (lint)
         run: ruff check .
-
       - name: Mypy (tipos)
         run: mypy
 

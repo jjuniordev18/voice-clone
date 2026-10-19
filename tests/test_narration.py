@@ -40,14 +40,30 @@ class TestSanitizeForTts:
     def test_ponto_solto_removido(self) -> None:
         assert sanitize_for_tts("olha . isso aqui") == "olha isso aqui"
 
-    def test_decimal_preservado(self) -> None:
-        assert sanitize_for_tts("custa 3.14 reais") == "custa 3.14 reais"
+    def test_ponto_no_meio_vira_virgula(self) -> None:
+        # Medido no motor real: dois pontos no meio custaram 6.081 ms a mais
+        # numa narração de 95 chars (14.199 vs 8.118 ms). O ponto não é prosódia
+        # aqui, é fala/pausa - e a vírgula dá a mesma quebra sem nada falado.
+        assert sanitize_for_tts("Frase um. Frase dois.") == "Frase um, Frase dois"
 
-    def test_abreviacao_preservada(self) -> None:
-        assert sanitize_for_tts("o Dr. Silva chegou") == "o Dr. Silva chegou"
+    def test_ponto_final_removido(self) -> None:
+        # O bloco é tocado sozinho: vírgula pendurada no fim deixaria a fala
+        # com entonação de quem não acabou a frase.
+        assert sanitize_for_tts("Fim da linha.") == "Fim da linha"
 
-    def test_ponto_final_preservado(self) -> None:
-        assert sanitize_for_tts("Fim da linha.") == "Fim da linha."
+    def test_ponto_de_milhar_sai(self) -> None:
+        # Com vírgula "1.000" seria lido "um vírgula zero zero zero"; sem ponto
+        # nenhum, "mil". Já vírgula decimal em "3,14" não é tocada.
+        assert sanitize_for_tts("custa 1.000 reais") == "custa 1000 reais"
+
+    def test_decimal_vira_virgula_decimal(self) -> None:
+        # "3.14" lido como "três ponto catorze" é inglês e ainda custa tempo;
+        # em português é "três vírgula catorze".
+        assert sanitize_for_tts("custa 3.14 reais") == "custa 3,14 reais"
+
+    def test_abreviacao_vira_virgula(self) -> None:
+        # "Dr." vira "Dr,": o TTS lê "doutor" e só pausa, nada de "doutor ponto".
+        assert sanitize_for_tts("o Dr. Silva chegou") == "o Dr, Silva chegou"
 
     def test_multiplos_bang_colapsados(self) -> None:
         assert sanitize_for_tts("Uau!!!") == "Uau!"
@@ -72,17 +88,17 @@ class TestSplitBlocks:
     def test_separa_por_linha_em_branco(self) -> None:
         script = "Primeiro parágrafo.\n\nSegundo parágrafo.\n\nTerceiro."
         assert split_blocks(script) == [
-            "Primeiro parágrafo.",
-            "Segundo parágrafo.",
-            "Terceiro.",
+            "Primeiro parágrafo",
+            "Segundo parágrafo",
+            "Terceiro",
         ]
 
     def test_linhas_vazias_extras_ignoradas(self) -> None:
         script = "Um.\n\n\n\n  \n\nDois."
-        assert split_blocks(script) == ["Um.", "Dois."]
+        assert split_blocks(script) == ["Um", "Dois"]
 
     def test_script_unico_um_bloco(self) -> None:
-        assert split_blocks("Só isto.") == ["Só isto."]
+        assert split_blocks("Só isto.") == ["Só isto"]
 
     def test_script_vazio_lista_vazia(self) -> None:
         assert split_blocks("   \n\n  ") == []
@@ -113,11 +129,11 @@ class TestSplitBlocks:
 class TestPreviewScript:
     def test_pega_apenas_a_primeira_frase(self) -> None:
         script = "Primeira frase da pré-escuta. Segunda frase não deve aparecer."
-        assert preview_script(script) == "Primeira frase da pré-escuta."
+        assert preview_script(script) == "Primeira frase da pré-escuta"
 
     def test_para_no_primeiro_paragrafo(self) -> None:
         script = "Só a primeira.\n\nDepois vem outro parágrafo."
-        assert preview_script(script) == "Só a primeira."
+        assert preview_script(script) == "Só a primeira"
 
     def test_igual_ao_primeiro_bloco_de_uma_frase(self) -> None:
         # Invariante: quando o 1º parágrafo tem uma frase só, pré-escuta e
@@ -176,7 +192,7 @@ class TestNarrationQueue:
         q = NarrationQueue(out_dir=tmp_path / "out", synthesizer=synth)
         results = q.narrate(script="Um.\n\nDois.\n\nTrês.", voice_name="eu")
         assert [r.index for r in results] == [0, 1, 2]
-        assert [r.text for r in results] == ["Um.", "Dois.", "Três."]
+        assert [r.text for r in results] == ["Um", "Dois", "Três"]
 
     def test_audio_dos_blocos_persistido(self, tmp_path: Path) -> None:
         q = NarrationQueue(out_dir=tmp_path / "out", synthesizer=FakeSynthesizer())
@@ -209,6 +225,7 @@ class TestNarrationQueue:
 
     def test_retoma_apos_falha_parcial(self, tmp_path: Path) -> None:
         """Falha no bloco 1 → retoma do bloco 1, não reprocessa bloco 0."""
+
         class FailOnSecond(FakeSynthesizer):
             def __init__(self) -> None:
                 super().__init__()
@@ -247,7 +264,7 @@ class TestNarrationQueue:
         results = NarrationQueue(out_dir=out, synthesizer=Spy()).narrate(
             script=script, voice_name="eu"
         )
-        assert spy_calls == ["Dois.", "Três."]  # bloco "Um." não reprocessado
+        assert spy_calls == ["Dois", "Três"]  # bloco "Um" não reprocessado
         assert [r.index for r in results] == [0, 1, 2]
 
     def test_script_alterado_invalida_fila(self, tmp_path: Path) -> None:
@@ -257,7 +274,7 @@ class TestNarrationQueue:
         # Roteiro novo → fingerprint novo → re-narra tudo.
         results = q.narrate(script="Roteiro novo e diferente.", voice_name="eu")
         assert len(results) == 1
-        assert results[0].text == "Roteiro novo e diferente."
+        assert results[0].text == "Roteiro novo e diferente"
 
     def test_voz_alterada_invalida_fila(self, tmp_path: Path) -> None:
         q = NarrationQueue(out_dir=tmp_path / "out", synthesizer=FakeSynthesizer())
@@ -273,6 +290,7 @@ class TestNarrationQueue:
 
     def test_controle_cancela_entre_blocos(self, tmp_path: Path) -> None:
         """`control.before_block` pode levantar NarrationCancelled no meio."""
+
         class CancelOnSecond:
             def __init__(self) -> None:
                 self.calls = 0
@@ -327,7 +345,7 @@ class TestNarrationQueue:
         results = NarrationQueue(out_dir=out, synthesizer=Spy()).narrate(
             script=script, voice_name="eu"
         )
-        assert calls == ["Dois."]  # só o bloco 1 re-narrado
+        assert calls == ["Dois"]  # só o bloco 1 re-narrado
         assert [r.index for r in results] == [0, 1, 2]
 
     def test_load_manifest_blocks_apos_narrar(self, tmp_path: Path) -> None:
@@ -337,7 +355,7 @@ class TestNarrationQueue:
         q.narrate(script=script, voice_name="eu")
         entries = q.load_manifest_blocks(script=script, voice_name="eu")
         assert [e["index"] for e in entries] == [0, 1]
-        assert entries[0]["text"] == "Um."
+        assert entries[0]["text"] == "Um"
 
     def test_corte_por_tempo_no_narrate(self, tmp_path: Path) -> None:
         """Narrate com split_target_seconds usa a granularidade por tempo."""

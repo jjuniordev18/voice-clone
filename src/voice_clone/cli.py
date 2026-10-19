@@ -119,7 +119,8 @@ def narrate(
         # Rate limit ativo e persistente (critério #6): sem state em disco, um
         # CLI one-shot reiniciaria o contador a cada execução e viraria no-op.
         limiter = VoiceRateLimiter(
-            max_events=rate_limit, window_seconds=60.0,
+            max_events=rate_limit,
+            window_seconds=60.0,
             state_path=store.root / ".ratelimit.json",
         )
         limiter.check_and_record(profile.name)
@@ -130,19 +131,13 @@ def narrate(
 
         # Falha rápida: valida tom e corte antes da síntese cara (CPU, minutos).
         if tone not in TONE_PRESETS:
-            raise ValidationError(
-                f"tom desconhecido: {tone!r} (use um de {sorted(TONE_PRESETS)})"
-            )
+            raise ValidationError(f"tom desconhecido: {tone!r} (use um de {sorted(TONE_PRESETS)})")
         if block_seconds < 0 or (0 < block_seconds < 10):
-            raise ValidationError(
-                "corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos"
-            )
+            raise ValidationError("corte por tempo inválido: use 0 (por parágrafo) ou ≥10 segundos")
 
         synthesizer = _get_synthesizer(engine)
         # Resolve os áudios de referência a partir do perfil persistido.
-        ref_paths = tuple(
-            store.root / profile.name / fname for fname in profile.reference_audios
-        )
+        ref_paths = tuple(store.root / profile.name / fname for fname in profile.reference_audios)
 
         queue = NarrationQueue(out_dir=out / "blocks", synthesizer=synthesizer)
         blocks = queue.narrate(
