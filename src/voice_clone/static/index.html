@@ -275,6 +275,23 @@
   .dot.err{background:var(--err);box-shadow:0 0 0 3px rgba(251,65,74,.16)}
   @keyframes pulse{50%{opacity:.3}}
 
+  /* Aviso de ambiente do motor incompatível (ex.: transformers 5.x).
+     Aparece antes de o usuário gastar minutos de CPU numa narrativa que vai
+     falhar; traz o comando de correção pronto. */
+  #engine-warn{
+    margin:12px auto 0;max-width:1080px;padding:11px 14px;
+    border:1px solid var(--err);border-radius:var(--r-md);
+    background:color-mix(in srgb, var(--err) 12%, var(--surface));
+    color:var(--txt);font-size:13px;line-height:1.5;
+  }
+  #engine-warn strong{display:block;margin-bottom:4px;color:var(--err)}
+  #engine-warn code{
+    display:block;margin-top:6px;padding:6px 9px;border-radius:6px;
+    background:var(--bg);border:1px solid var(--line);
+    font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;
+    white-space:pre-wrap;word-break:break-word;user-select:all;
+  }
+
   /* ── seletor de tema ───────────────────────────────────────────────
      Swatch = metade do fundo, metade do acento (a aurora mostra o
      gradiente dela). Botões com aria-pressed em vez de <select>: o
@@ -707,6 +724,7 @@
         <span id="eng-txt">verificando motor…</span>
       </span>
     </div>
+    <div id="engine-warn" hidden role="alert"></div>
   </header>
 
   <main>
@@ -898,11 +916,53 @@ function toast(msg, type="info"){
 }
 
 // ------------------------------------------------------------ status
+function showEngineWarning(issues){
+  const box = $("engine-warn");
+  if(!box) return;
+  box.innerHTML = "";
+  if(!issues || issues.length===0){ box.hidden = true; return; }
+
+  // Monta com DOM (não innerHTML): as mensagens vêm do backend e podem conter
+  // <, > ou & — escapar por textContent evita injeção de HTML.
+  const strong = document.createElement("strong");
+  strong.textContent = "Ambiente do motor incompatível — a narração vai falhar";
+  box.appendChild(strong);
+
+  const ul = document.createElement("ul");
+  const cmds = [];
+  for(const issue of issues){
+    // Extrai o comando `pip install ...`: ele já vem pronto do backend e o
+    // usuário só precisa copiar e colar. O comando sai do texto da mensagem
+    // (fica só no <code> final, montado com todos os comandos juntos).
+    const m = issue.match(/pip install[^\n]*/);
+    const cmd = m ? m[0].trim() : "";
+    const li = document.createElement("li");
+    li.textContent = cmd ? issue.replace(cmd, "").trim() : issue;
+    ul.appendChild(li);
+    if(cmd && !cmds.includes(cmd)) cmds.push(cmd);
+  }
+  box.appendChild(ul);
+
+  if(cmds.length){
+    // Bloco final com todos os comandos juntos: um copy-paste resolve tudo.
+    const code = document.createElement("code");
+    code.textContent = cmds.join(" && ");
+    box.appendChild(code);
+  }
+  box.hidden = false;
+}
+
 async function loadStatus(){
   try{
     const s = await (await fetch("/api/status")).json();
     const dot=$("eng-dot"), txt=$("eng-txt");
-    if(s.model_loaded){ dot.className="dot ok"; txt.textContent = s.engine==="fake"?"motor: demo":"motor XTTS-v2 pronto"; }
+    showEngineWarning(s.engine_issues);
+    if(s.engine_issues && s.engine_issues.length){
+      // Ambiente quebrado: o motor pode até estar "carregado", mas a síntese
+      // vai estourar. O aviso tem prioridade sobre o "pronto".
+      dot.className="dot err"; txt.textContent="motor incompatível";
+    }
+    else if(s.model_loaded){ dot.className="dot ok"; txt.textContent = s.engine==="fake"?"motor: demo":"motor XTTS-v2 pronto"; }
     else { dot.className="dot load"; txt.textContent="carregando o motor…"; }
   }catch(e){ $("eng-dot").className="dot err"; $("eng-txt").textContent="servidor indisponível"; }
 }

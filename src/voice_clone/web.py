@@ -65,6 +65,7 @@ from voice_clone.synthesis import (
     Synthesizer,
     XTTSSynthesizer,
     _ensure_vendored_ffmpeg_on_path,
+    check_tts_environment,
     format_failure,
 )
 from voice_clone.voice_profile import ConsentRequiredError, VoiceStore
@@ -531,11 +532,17 @@ def index() -> HTMLResponse:
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
     engine = "fake" if isinstance(_state.synthesizer, FakeSynthesizer) else "xtts"
+    # Diagnostica a stack do motor: um `transformers` 5.x quebra a síntese com
+    # um AttributeError confuso. Reportar aqui deixa o problema visível ANTES
+    # de o usuário perder minutos de CPU numa narrativa que vai falhar.
+    engine_issues = [] if engine == "fake" else check_tts_environment()
     return {
         "engine": engine,
         "model_loaded": bool(getattr(_state.synthesizer, "loaded", True)),
         "ffmpeg_ok": shutil.which("ffmpeg") is not None,
         "voice_count": len(_state.store.list_voices()),
+        "engine_issues": engine_issues,
+        "engine_ok": not engine_issues,
     }
 
 

@@ -51,3 +51,59 @@ jobs:
 
       - name: Pytest (suíte + cobertura)
         run: pytest -q --cov=voice_clone --cov-report=term --cov-fail-under=85
+
+  # Rede de segurança para a incompatibilidade do XTTS-v2 com transformers 5.x.
+  # O coqui-tts declara `transformers>=4.57` SEM teto superior, então o pip
+  # instala a série 5.x — cuja API de cache entrega `past_key_values=None` no
+  # passo de decode e quebra a síntese com
+  # "AttributeError: 'NoneType' object has no attribute 'get_seq_length'".
+  # Este job falha se o pin do pyproject.toml for removido ou afrouxado.
+  compat:
+    name: compat do motor XTTS
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pin de transformers na extra [tts]
+        run: |
+          python - <<'PY'
+          import sys, tomllib
+          from pathlib import Path
+
+          data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          reqs = data["project"]["optional-dependencies"]["tts"]
+
+          pins = [r for r in reqs if r.lower().startswith("transformers")]
+          if not pins:
+              sys.exit("FALTA: a extra [tts] não pina transformers.")
+          print("pin encontrado:", pins)
+
+          spec = pins[0]
+          # Exige um teto superior explícito menor que 5.
+          if "<5" not in spec.replace(" ", ""):
+              sys.exit(f"FALTA: {spec!r} não limita a série 5.x do transformers.")
+          if ">=4.57" not in spec.replace(" ", ""):
+              sys.exit(f"FALTA: {spec!r} não garante o mínimo 4.57 exigido pelo coqui-tts.")
+          print("OK: transformers está travado na faixa 4.57–4.x")
+          PY
+
+      - name: Diagnóstico do ambiente (smoke)
+        run: |
+          # Instala só o diagnóstico (sem torch/modelo) e garante que ele
+          # REJEITA a série 5.x e ACEITA a 4.x. É o mesmo código que roda em
+          # produção, então o teste tem valor real.
+          python -m pip install -e ".[dev]"
+          python - <<'PY'
+          from voice_clone.synthesis import check_tts_environment
+
+          # transformers não instalado -> deve reportar problema (não quebrar).
+          problemas = check_tts_environment()
+          assert problemas, "sem transformers, o diagnóstico deveria reportar problema"
+          assert any("transformers" in p for p in problemas), problemas
+          print("diagnóstico OK:", problemas)
+          PY

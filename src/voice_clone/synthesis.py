@@ -14,6 +14,7 @@ import os
 import threading
 import traceback
 from collections.abc import Sequence
+from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -29,6 +30,7 @@ __all__ = [
     "SynthesisTimeoutError",
     "Synthesizer",
     "XTTSSynthesizer",
+    "check_tts_environment",
     "format_failure",
     "synth_timeout_seconds",
 ]
@@ -38,9 +40,97 @@ __all__ = [
 # mataria narrações legítimas. O que queremos evitar é o job pendurado pra sempre.
 _SYNTH_TIMEOUT_DEFAULT_S = 1800.0
 
+# Faixa de `transformers` compatível com o XTTS-v2 do coqui-tts.
+#
+# O coqui-tts 0.28 foi escrito contra a API de cache da série 4.x. Na série 5.x
+# o `generate()` entrega `past_key_values=None` no passo de decode, e o
+# `gpt_inference.py` do XTTS estoura com
+# "AttributeError: 'NoneType' object has no attribute 'get_seq_length'".
+# Como o coqui-tts declara apenas `transformers>=4.57` (sem teto), o pip happily
+# instala a 5.x — daí o pin explícito em pyproject.toml E a checagem abaixo.
+_TRANSFORMERS_MIN = (4, 57)
+_TRANSFORMERS_MAX_EXCLUSIVE = (5, 0)
+
+# `torchcodec` virou obrigatório a partir do torch 2.9 (audio IO do TTS), e o
+# `six` é importado pelo `TTS/tts/utils/text/punctuation.py` sem declarar
+# dependência. Ambos quebram o import do TTS com um erro que não diz nada
+# sobre a causa real.
+_TTS_REQUIRED_PACKAGES = ("torchcodec", "six")
+
 
 class SynthesisTimeoutError(RuntimeError):
     """A síntese excedeu o tempo limite e foi abandonada."""
+
+
+def _parse_version(raw: str) -> tuple[int, ...] | None:
+    """Extrai a parte numérica de uma versão ('4.57.6' -> (4, 57, 6))."""
+    parts: list[int] = []
+    for chunk in raw.split("."):
+        digits = ""
+        for ch in chunk:
+            if not ch.isdigit():
+                break
+            digits += ch
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) if parts else None
+
+
+def check_tts_environment() -> list[str]:
+    """Diagnostica a stack do XTTS-v2 e devolve os problemas encontrados.
+
+    Roda ANTES de carregar o modelo, para falhar com uma instrução clara em vez
+    de um `AttributeError` no meio do traceback do `transformers`. Cada item da
+    lista é uma mensagem pronta para o usuário, com o comando de correção.
+
+    Lista vazia = ambiente pronto. Não importa nada pesado: só lê os metadados
+    das distributions instaladas, então é barato o bastante para rodar no
+    startup do servidor e em toda narração.
+    """
+    problems: list[str] = []
+
+    # 1) `transformers` na faixa compatível (4.57 <= v < 5).
+    try:
+        version = metadata.version("transformers")
+    except metadata.PackageNotFoundError:
+        problems.append(
+            "O pacote 'transformers' não está instalado. "
+            'Instale com: pip install "transformers>=4.57,<5"'
+        )
+    else:
+        parsed = _parse_version(version)
+        if parsed is None:
+            problems.append(
+                f"Não consegui ler a versão do 'transformers' (obtida: {version!r}). "
+                'Reinstale com: pip install "transformers>=4.57,<5"'
+            )
+        elif parsed < _TRANSFORMERS_MIN:
+            problems.append(
+                f"'transformers' {version} é antigo demais (mínimo {_TRANSFORMERS_MIN[0]}."
+                f"{_TRANSFORMERS_MIN[1]}). Atualize com: "
+                'pip install --upgrade "transformers>=4.57,<5"'
+            )
+        elif parsed >= _TRANSFORMERS_MAX_EXCLUSIVE:
+            problems.append(
+                f"'transformers' {version} (série 5.x) é INCOMPATÍVEL com o XTTS-v2 do "
+                "coqui-tts: o passo de decode recebe `past_key_values=None` e a "
+                "síntese quebra com \"AttributeError: 'NoneType' object has no "
+                "attribute 'get_seq_length'\". Corrija com: "
+                'pip install "transformers>=4.57,<5"'
+            )
+
+    # 2) Pacotes que o TTS importa sem declarar (quebram o import do TTS).
+    for package in _TTS_REQUIRED_PACKAGES:
+        try:
+            metadata.version(package)
+        except metadata.PackageNotFoundError:
+            problems.append(
+                f"O pacote '{package}' não está instalado, mas o XTTS-v2 precisa dele. "
+                f"Instale com: pip install {package}"
+            )
+
+    return problems
 
 
 def synth_timeout_seconds() -> float:
@@ -177,6 +267,12 @@ class XTTSSynthesizer:
             # Re-checa dentro do lock: outra thread pode ter terminado a carga.
             if self._tts is not None:
                 return self._tts
+            # Diagnostica a stack ANTES de importar o TTS: um `transformers` 5.x
+            # só explode lá no meio do `generate()`, com um traceback que não
+            # aponta a causa. Aqui a falha vem com o comando de correção.
+            problems = check_tts_environment()
+            if problems:
+                raise RuntimeError("Ambiente do XTTS-v2 incompatível:\n- " + "\n- ".join(problems))
             # Antecipa o FFmpeg vendored ao PATH (Windows) antes de importar TTS,
             # que puxa o torchcodec.
             _ensure_vendored_ffmpeg_on_path()

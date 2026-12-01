@@ -44,6 +44,19 @@ cd voice-clone
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e .
+
+# Motor de síntese real (só para narrar de verdade)
+pip install -e ".[tts]"
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+pip install torchcodec six
+pip install "transformers>=4.57,<5"
+```
+
+> **Atenção ao `transformers`:** a série 5.x quebra o XTTS-v2 em CPU. O passo de
+> decode entrega `past_key_values=None` e o modelo estoura com
+> `AttributeError: 'NoneType' object has no attribute 'get_seq_length'`.
+> Mantenha a série 4.x (`>=4.57,<5`), que é o que o `coqui-tts` espera.
+> O pin já está na extra `[tts]` do `pyproject.toml`.
 ```
 
 ## Uso
@@ -97,7 +110,7 @@ voice-clone narrate --voice minha-voz --script roteiro.txt --out narracoes
 ## Desenvolvimento
 
 ```powershell
-pytest                      # 231 testes
+pytest                      # 251 testes (inclui diagnóstico de ambiente)
 ruff check src tests scripts
 ruff format --check src tests scripts
 mypy

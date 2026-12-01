@@ -46,6 +46,14 @@ python -m venv .venv
 python -m pip install -e ".[dev]"          # CLI
 python -m pip install -e ".[dev,tts,web]"  # + motor real + interface web
 
+# Motor real: torch CPU (sem GPU) + codec + transformers 4.x
+python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+python -m pip install torchcodec six
+# transformers 5.x QUEBRA o XTTS-v2 em CPU (past_key_values chega como None
+# no passo de decode -> "AttributeError: 'NoneType' object has no attribute
+# 'get_seq_length'"). A serie 4.x mantem a API esperada pelo coqui-tts.
+python -m pip install "transformers>=4.57,<5"
+
 # Desenvolvimento
 voice-clone --help                 # CLI
 voice-clone voice add --name eu --audio ref/*.wav --consent
@@ -283,7 +291,26 @@ Legenda: `[x]` validado por teste/smoke · `[~]` parcial.
 
 ## Open questions
 
-1. **Modelo em CPU:** XTTS-v2 gera em tempo real (~1-3x) mas é pesado. Aceitável
+### 1. Transformers 5.x incompatível — solução implementada
+
+O `coqui-tts` 0.28.0 declara `transformers>=4.57` SEM teto superior. O pip
+instala a série 5.x, cuja API de cache entrega `past_key_values=None` no
+passo de decode do XTTS-v2, estourando com:
+
+```
+AttributeError: 'NoneType' object has no attribute 'get_seq_length'
+```
+
+**Fix implementado:**
+
+- Pin explícito em `pyproject.toml`: `transformers>=4.57,<5`
+- Função `check_tts_environment()` em `synthesis.py` que diagnostica o
+  ambiente antes de carregar o modelo
+- Fallback claro na API `/api/status` com `engine_issues` listando problemas
+- Aviso na UI web com comando `pip install` copiável
+- Script `scripts/check_env.py` para diagnóstico offline
+
+2. **Modelo em CPU:** XTTS-v2 gera em tempo real (~1-3x) mas é pesado. Aceitável
    para uso assíncrono em lote? (Alternativa mais leve: refazer para um TTS não
    clonador de pt-BR, que perderia a clonagem.)
 2. **Volume esperado:** narração por lote de roteiros longos em CPU pode levar

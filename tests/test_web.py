@@ -123,6 +123,27 @@ class TestStatusEIndex:
         assert payload["engine"] == "fake"
         assert payload["model_loaded"] is True
         assert payload["voice_count"] == 0
+        # O motor fake não depende de torch/transformers, então nunca reporta
+        # problema de ambiente.
+        assert payload["engine_ok"] is True
+        assert payload["engine_issues"] == []
+
+    def test_status_reporta_problema_do_motor_xtts(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Um ambiente incompatível (ex.: transformers 5.x) tem que aparecer NO
+        # status, antes de o usuário perder minutos de CPU numa narrativa que
+        # vai falhar com um AttributeError confuso.
+        monkeypatch.setattr(
+            web, "check_tts_environment", lambda: ["transformers 5.x é incompatível"]
+        )
+        monkeypatch.setattr(web._state, "synthesizer", web.XTTSSynthesizer())
+
+        payload = client.get("/api/status").json()
+
+        assert payload["engine"] == "xtts"
+        assert payload["engine_ok"] is False
+        assert payload["engine_issues"] == ["transformers 5.x é incompatível"]
 
 
 class TestVoiceAddWeb:

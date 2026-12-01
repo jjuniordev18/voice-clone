@@ -25,6 +25,14 @@ dependencies = [
 [project.optional-dependencies]
 tts = [
     "coqui-tts>=0.27.0",
+    # PIN: transformers 5.x quebra o XTTS-v2 em CPU. A serie 4.x mantem a API
+    # de `past_key_values` que o gpt_inference.py do coqui-tts espera; na 5.x
+    # `past_key_values` chega como None no passo de decode e estoura com
+    # "AttributeError: 'NoneType' object has no attribute 'get_seq_length'".
+    # coqui-tts exige transformers>=4.57, entao 4.57.6 satisfaz sem Conflict.
+    "transformers>=4.57,<5",
+    # torchcodec e obrigatorio a partir do torch 2.9 (audio IO do TTS).
+    "torchcodec>=0.8.0",
 ]
 web = [
     "fastapi>=0.110",
