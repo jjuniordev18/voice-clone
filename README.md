@@ -23,6 +23,12 @@ ouça o resultado — nada sai da máquina.
   voz/tom/texto, exclusão e exportação em ZIP.
 - Reaproveitamento de síntese: mesmo texto + voz + tom + velocidade copia o
   áudio pronto em vez de sintetizar de novo (medido: 9,3 s → 0,44 s).
+- Blindagem contra o "som estranho": o texto chega ao XTTS só com o que ele
+  vocaliza com segurança (travessões viram pausa de vírgula; emoji, símbolos
+  e zero-width de copy-paste saem), e cada bloco sintetizado é validado — se
+  o decoder degenerar em silêncio/ruído, o bloco é re-sintetizado até 3
+  vezes com parâmetros de geração mais estáveis antes de falhar com erro
+  acionável.
 - Oito escolhas de tema, incluindo Claro e Automático (segue o modo do
   Windows).
 - Interface web (FastAPI) e linha de comando (Typer).
@@ -110,7 +116,7 @@ voice-clone narrate --voice minha-voz --script roteiro.txt --out narracoes
 ## Desenvolvimento
 
 ```powershell
-pytest                      # 251 testes (inclui diagnóstico de ambiente)
+pytest                      # 267 testes (inclui diagnóstico de ambiente)
 ruff check src tests scripts
 ruff format --check src tests scripts
 mypy
