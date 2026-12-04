@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -74,8 +75,36 @@ def sanitize_for_tts(text: str) -> str:
     "Dr," (a leitura "doutor" não muda). Vírgula no fim do bloco sai porque o
     bloco é tocado sozinho e terminaria com a entonação suspensa de quem não
     terminou a frase.
+
+    Travessões e meias-riscas (U+2014/U+2013/U+2015/U+2012) seguem a mesma
+    regra do ponto: viram vírgula. Roteiros com travessão produziam blocos
+    com chiado/ruído no lugar da fala (sem exceção nenhuma): o glifo vira
+    token fora de distribuição no tokenizer do XTTS-v2, gatilho conhecido de
+    degeneração do decoder GPT. A vírgula dá a mesma pausa com um token que o
+    modelo conhece.
+
+    NFKC compõe acentos decompostos (copy-paste) e ZWSP/BOM/NBSP de páginas
+    web saem ou viram espaço. No fim, uma rede de segurança descarta qualquer
+    caractere que o XTTS não vocaliza com segurança: emoji, símbolos, controles
+    e afins viram espaço; só letra, dígito, espaço e a pontuação falável do
+    bloco chegam ao motor.
     """
-    t = text.replace("\u2026", ",")  # ellipsis unicode
+    # NFKC em vez de NFC: também decompõe variantes de compatibilidade e
+    # compõe acentos que chegam decompostos (e + U+0301 → é). O tokenizer
+    # conhece o glifo composto; a sequência decomposta custa dois tokens e
+    # aumenta a chance de alucinação.
+    t = unicodedata.normalize("NFKC", text)
+    t = t.replace("\u00a0", " ")  # NBSP de copy-paste vira espaço comum
+    # Zero-width (ZWSP/ZWNJ/ZWJ/BOM/marcas) sai por completo, não vira espaço:
+    # dentro de uma palavra, virar espaço a quebraria ao meio.
+    t = re.sub(r"[\u200b\u200c\u200d\u2060\u200e\u200f\ufeff]", "", t)
+    # Travessões viram pausa falável de vírgula, igual ao ponto: mesma filosofia
+    # (o que não é fala no motor não entra como glifo que ele não vocaliza).
+    t = t.replace("\u2014", ",")  # travessão
+    t = t.replace("\u2013", ",")  # meia-risca
+    t = t.replace("\u2015", ",")  # barra horizontal
+    t = t.replace("\u2012", ",")  # traço figural
+    t = t.replace("\u2026", ",")  # ellipsis unicode
     t = re.sub(r"\.{2,}", ",", t)  # "..", "..." → vírgula
     t = re.sub(r"(?<!\w)\.(?!\w)", " ", t)  # ponto solto (não adjacente a palavra)
     # Milhar antes da troca geral: com vírgula "1.000" viraria "1,000" e o TTS
@@ -92,6 +121,13 @@ def sanitize_for_tts(text: str) -> str:
     # já existente e resultavam em ",,". Só repete caractere e nunca insere
     # espaço, então a vírgula decimal ("3,14") continua intacta.
     t = re.sub(r"([,;:])\1+", r"\1", t)
+    # Rede de segurança final: só segue para o XTTS o que ele fala sem artefato
+    # (letras, dígitos, sublinhado, espaço e a pontuação falável do bloco).
+    # Qualquer outro glifo (emoji, símbolo, controle, aspas tipográficas) vira
+    # espaço; o colapso abaixo fecha os buracos que isso pode abrir.
+    t = re.sub(r"[^\w\s,.;:?!'\u2019-]", " ", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)  # espaços duplicados após a substituição
+    t = re.sub(r"\s+([,.!?;:])", r"\1", t)  # sem espaço antes da pontuação, de novo
     # Fim de texto não pede pausa pendurada. "?" e "!" ficam: são entonação,
     # não pontuação de prosódia pendente.
     return re.sub(r"[,\s]+$", "", t)
