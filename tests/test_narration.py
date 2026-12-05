@@ -82,6 +82,58 @@ class TestSanitizeForTts:
         # Colapsar pontuação repetida não pode mexer em vírgula decimal (pt-BR).
         assert sanitize_for_tts("custa 3,14 reais") == "custa 3,14 reais"
 
+    def test_travessao_vira_virgula(self) -> None:
+        # Bug real: blocos com travessão (—) alucinavam no XTTS e saíam como
+        # ruído. A quebra de oração que o travessão marca vira pausa (vírgula).
+        assert sanitize_for_tts("Rosas — vermelhas e azuis") == "Rosas, vermelhas e azuis"
+
+    def test_meia_risca_vira_virgula(self) -> None:
+        assert sanitize_for_tts("Rosas \u2013 sempre") == "Rosas, sempre"
+
+    def test_travessao_nas_bordas_nao_pendura(self) -> None:
+        # Fala em discurso direto começa com travessão: viraria vírgula
+        # pendurada no começo (entonação de quem não terminou a frase).
+        assert sanitize_for_tts("— Bom dia, disse ele —") == "Bom dia, disse ele"
+
+    def test_nbsp_vira_espaco(self) -> None:
+        assert sanitize_for_tts("a\u00a0b") == "a b"
+
+    def test_emoji_removido(self) -> None:
+        # O XTTS não sabe falar emoji; entra no decoder como ruído.
+        assert sanitize_for_tts("Narrando \U0001f525 aqui") == "Narrando aqui"
+
+    def test_simbolo_nao_cola_palavras(self) -> None:
+        # Remover símbolo vira espaço (e não ""), senão "5+5" viraria "55".
+        assert sanitize_for_tts("5+5") == "5 5"
+
+    def test_hifen_de_palavra_composta_fica(self) -> None:
+        # O hífen comum é falável e separa "guarda-chuva"; só o travessão
+        # dispara alucinação, o hífen fica.
+        assert sanitize_for_tts("guarda-chuva") == "guarda-chuva"
+
+    def test_ordinal_pt_br_preservado(self) -> None:
+        # NFKC decompõe "3ª" → "3a" e o TTS leria "três a"; os ordinais passam
+        # ilesos pelo saneamento (o XTTS os lê como "terceira" etc.).
+        assert sanitize_for_tts("a 3ª edição e o 7º capítulo") == ("a 3ª edição e o 7º capítulo")
+
+    def test_texto_do_bug_real_sem_travessao(self) -> None:
+        # Reprodução do texto que gerava ruído: 4 travessões numa frase única
+        # e longa. Todos viram vírgula; nada de dash chega ao tokenizer.
+        texto = (
+            "Cassadaga — a vila dos médiuns — guarda a cadeira do diabo: "
+            "quem senta nela — dizem — nunca mais dorme."
+        )
+        out = sanitize_for_tts(texto)
+        assert "\u2014" not in out and "\u2013" not in out
+        assert out == (
+            "Cassadaga, a vila dos médiuns, guarda a cadeira do diabo: "
+            "quem senta nela, dizem, nunca mais dorme"
+        )
+
+    def test_aspas_curvas_normalizadas(self) -> None:
+        # NFKC: aspas curvas viram retas, que o tokenizer conhece.
+        assert sanitize_for_tts("ele disse \u201cchega\u201d") == 'ele disse "chega"'
+
 
 # ---------------------------------------------------------------- split_blocks
 class TestSplitBlocks:
