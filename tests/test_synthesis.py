@@ -12,15 +12,19 @@ from pathlib import Path
 
 import pytest
 from pydub import AudioSegment
+from pydub.generators import Sine
 
 from voice_clone.security import ValidationError
 from voice_clone.synthesis import (
+    CHARS_PER_SECOND,
+    AudioValidationError,
     FakeSynthesizer,
     SynthesisTimeoutError,
     Synthesizer,
     XTTSSynthesizer,
     format_failure,
     synth_timeout_seconds,
+    validate_block_audio,
 )
 
 
@@ -216,11 +220,13 @@ class TestTimeoutDeSintese:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Um motor que responde dentro do prazo segue saudável.
-        from pydub.generators import Sine
-
         class _Rapido:
-            def tts_to_file(self, *, file_path: str, **_: object) -> None:
-                Sine(440).to_audio_segment(duration=100).export(file_path, format="wav")
+            # Duração proporcional ao texto (como o motor real): o áudio do
+            # motor agora passa pela validação de plausibilidade, e 100ms fixos
+            # para qualquer texto seria "texto engolido" para um bloco maior.
+            def tts_to_file(self, *, file_path: str, text: str, **_: object) -> None:
+                dur = max(500, int(len(text) / CHARS_PER_SECOND * 1000))
+                Sine(440).to_audio_segment(duration=dur).export(file_path, format="wav")
 
         synth = self._synth_com_timeout(monkeypatch, 10.0)
         synth._tts = _Rapido()
@@ -229,6 +235,152 @@ class TestTimeoutDeSintese:
         seg = synth.synthesize("olá", voice_name="eu", reference_audios=[ref])
         assert isinstance(seg, AudioSegment)
         assert synth.poisoned is None
+
+
+# ------------------------------------------------------------ validação de áudio
+class TestValidacaoDeAudioBloco:
+    """`validate_block_audio`: alucinação detectável sem modelo (barato)."""
+
+    def test_audio_plausivel_passa(self) -> None:
+        # 100 chars → esperado ~12,9s; áudio de 12s está dentro da faixa.
+        seg = Sine(440).to_audio_segment(duration=12_000)
+        validate_block_audio("a" * 100, seg)  # não levanta
+
+    def test_texto_engolido_reprovado(self) -> None:
+        # 100 chars → esperado ~12,9s; áudio de 1s é texto engolido.
+        seg = Sine(440).to_audio_segment(duration=1_000)
+        with pytest.raises(AudioValidationError, match="engolido"):
+            validate_block_audio("a" * 100, seg)
+
+    def test_laco_de_repeticao_reprovado(self) -> None:
+        # 20 chars → esperado ~2,6s; teto é max(6,5s, 3,0s) e o áudio tem 20s.
+        seg = Sine(440).to_audio_segment(duration=20_000)
+        with pytest.raises(AudioValidationError, match="laço"):
+            validate_block_audio("a" * 20, seg)
+
+    def test_silencio_reprovado(self) -> None:
+        # Duração plausível (2,0s para 10 chars ~1,3s esperado) mas RMS zero.
+        seg = AudioSegment.silent(duration=2_000)
+        with pytest.raises(AudioValidationError, match="silêncio"):
+            validate_block_audio("a" * 10, seg)
+
+    def test_texto_curto_nao_e_falso_positivo(self) -> None:
+        # "Ok." esperado ~0,4s; o floor de 3s no teto não reprova 0,6s real.
+        seg = Sine(440).to_audio_segment(duration=600)
+        validate_block_audio("Ok.", seg)  # não levanta
+
+    def test_erro_e_runtimeerror(self) -> None:
+        # A UI formata RuntimeError genérico via format_failure; o erro de
+        # áudio deve transitar pelo mesmo caminho das demais falhas de síntese.
+        assert issubclass(AudioValidationError, RuntimeError)
+
+    def test_taxa_medida_e_a_mesma_da_narracao(self) -> None:
+        # Uma fonte só de verdade: narration reexporta a constante daqui.
+        from voice_clone.narration import CHARS_PER_SECOND as CPS_NARRACAO
+
+        assert CPS_NARRACAO == CHARS_PER_SECOND == 7.75
+
+
+# ------------------------------------------------------------ escada de retry
+class _TtsControlado:
+    """Dup de TTS: 1ª síntese ruim (texto engolido), demais plausíveis.
+
+    Grava os kwargs de cada chamada para verificar a escada de temperatura.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def tts_to_file(self, *, file_path: str, text: str, **kwargs: object) -> None:
+        self.calls.append(kwargs)
+        dur = 100 if len(self.calls) == 1 else max(500, int(len(text) / CHARS_PER_SECOND * 1000))
+        Sine(440).to_audio_segment(duration=dur).export(file_path, format="wav")
+
+
+class _TtsSempreRuim:
+    """Dup que sempre gera áudio implausível (alucinação persistente)."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def tts_to_file(self, *, file_path: str, text: str, **kwargs: object) -> None:
+        self.calls.append(kwargs)
+        Sine(440).to_audio_segment(duration=100).export(file_path, format="wav")
+
+
+class TestEscadaDeRetentativa:
+    def _synth_com_motor(self, dup: object) -> XTTSSynthesizer:
+        synth = XTTSSynthesizer()
+        synth._tts = dup  # injeção direta: nunca toca no torch/modelo
+        return synth
+
+    def test_1a_tentativa_ruim_2a_boa(self, make_wav: Callable[..., Path]) -> None:
+        dup = _TtsControlado()
+        synth = self._synth_com_motor(dup)
+        ref = make_wav("ref.wav")
+
+        seg = synth.synthesize("olá" * 10, voice_name="eu", reference_audios=[ref])
+        assert isinstance(seg, AudioSegment)
+        assert len(dup.calls) == 2  # retry aconteceu
+
+    def test_escada_de_temperatura_decrescente(self, make_wav: Callable[..., Path]) -> None:
+        # Os parâmetros anti-alucinação são passados ao tts_to_file e a 2ª
+        # tentativa aperta mais (temperatura menor, penalidade maior).
+        dup = _TtsControlado()
+        synth = self._synth_com_motor(dup)
+        ref = make_wav("ref.wav")
+
+        synth.synthesize("olá" * 10, voice_name="eu", reference_audios=[ref])
+        assert dup.calls[0]["temperature"] == 0.3
+        assert dup.calls[0]["repetition_penalty"] == 2.0
+        assert dup.calls[1]["temperature"] == 0.15
+        assert dup.calls[1]["repetition_penalty"] == 2.5
+
+    def test_alucinacao_persistente_falha_com_erro_explicito(
+        self, make_wav: Callable[..., Path]
+    ) -> None:
+        # A mudança central: bloco ruim não entra mais em silêncio no mp3
+        # final. Depois da escada, falha com AudioValidationError (a UI exibe
+        # via format_failure) em vez de devolver áudio corrompido.
+        synth = self._synth_com_motor(_TtsSempreRuim())
+        ref = make_wav("ref.wav")
+
+        with pytest.raises(AudioValidationError) as exc_info:
+            synth.synthesize("olá" * 10, voice_name="eu", reference_audios=[ref])
+        msg = str(exc_info.value)
+        assert "2 tentativas" in msg
+        assert "temperature=0.3" in msg and "temperature=0.15" in msg
+
+    def test_timeout_nao_dispara_retry(
+        self,
+        make_wav: Callable[..., Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Thread abandonada continua na CPU: tentar de novo seria empilhar
+        # trabalho zumbi. Timeout envenena e falha na 1ª tentativa (o dup
+        # `_Travado` já está definido acima neste módulo).
+        monkeypatch.setenv("VOICE_CLONE_SYNTH_TIMEOUT_S", "0.3")
+        dup = _Travado()
+        synth = XTTSSynthesizer()
+        synth._tts = dup
+        ref = make_wav("ref.wav")
+
+        with pytest.raises(SynthesisTimeoutError):
+            synth.synthesize("olá", voice_name="eu", reference_audios=[ref])
+        assert synth.poisoned is not None
+        assert dup.chamou.is_set()
+
+    def test_erro_do_motor_nao_dispara_retry(self, make_wav: Callable[..., Path]) -> None:
+        # Exceção do TTS (engine quebrado) passa direto: retry não conserta.
+        class _Quebrado:
+            def tts_to_file(self, **_: object) -> None:
+                raise RuntimeError("c10.dll ACCESS_VIOLATION")
+
+        synth = self._synth_com_motor(_Quebrado())
+        ref = make_wav("ref.wav")
+
+        with pytest.raises(RuntimeError, match="ACCESS_VIOLATION"):
+            synth.synthesize("olá", voice_name="eu", reference_audios=[ref])
 
 
 # ------------------------------------------------------------ format_failure
