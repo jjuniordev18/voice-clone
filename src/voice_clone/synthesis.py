@@ -26,6 +26,8 @@ if TYPE_CHECKING:  # pragma: no cover
     pass
 
 __all__ = [
+    "CHARS_PER_SECOND",
+    "AudioValidationError",
     "FakeSynthesizer",
     "SynthesisTimeoutError",
     "Synthesizer",
@@ -33,12 +35,19 @@ __all__ = [
     "check_tts_environment",
     "format_failure",
     "synth_timeout_seconds",
+    "validate_block_audio",
 ]
 
 # Piso do timeout de UMA chamada de síntese. O default é generoso de propósito:
 # no XTTS-v2 real uma frase longa em CPU pode levar minutos, e um limite apertado
 # mataria narrações legítimas. O que queremos evitar é o job pendurado pra sempre.
 _SYNTH_TIMEOUT_DEFAULT_S = 1800.0
+
+# Taxa de fala medida no motor real (XTTS-v2, voz "minha-voz", pt-BR): 186
+# caracteres produziram 23,99 s de áudio ≈ 7,75 chars/s. É a estimativa usada
+# para o corte por tempo em narration.py (que reexporta) e para validar se o
+# áudio gerado é plausível para o texto pedido (`validate_block_audio`).
+CHARS_PER_SECOND = 7.75
 
 # Faixa de `transformers` compatível com o XTTS-v2 do coqui-tts.
 #
@@ -60,6 +69,60 @@ _TTS_REQUIRED_PACKAGES = ("torchcodec", "six")
 
 class SynthesisTimeoutError(RuntimeError):
     """A síntese excedeu o tempo limite e foi abandonada."""
+
+
+class AudioValidationError(RuntimeError):
+    """O áudio gerado pelo motor não passa na checagem de plausibilidade."""
+
+
+# Escada anti-alucinação do XTTS-v2 (GPT decoder). O default do XTTS é
+# temperature=0.65 / repetition_penalty=1.5: em frases longas e sem fronteira
+# de frase (o saneamento converte todo ponto em vírgula), o decoder entra em
+# alucinação e o bloco sai como ruído. A 1ª tentativa já usa parâmetros
+# conservadores (comunidade XTTS: temperatura 0.2-0.35, penalidade 1.8-2.5);
+# se o áudio não passar na validação, a 2ª aperta mais. Terminadas as
+# tentativas, falha COM erro explícito (a UI exibe) em vez de misturar o
+# áudio ruim no mp3 final em silêncio.
+_XTTS_ATTEMPTS: tuple[dict[str, float], ...] = (
+    {"temperature": 0.3, "repetition_penalty": 2.0},
+    {"temperature": 0.15, "repetition_penalty": 2.5},
+)
+
+
+def validate_block_audio(text: str, audio: AudioSegment) -> None:
+    """Levanta `AudioValidationError` se o áudio gerado é implausível para o texto.
+
+    A alucinação do GPT decoder do XTTS tem três formas baratas de detectar:
+    texto engolido (áudio muito mais curto do que a taxa medida de fala
+    indica), laço de repetição (áudio muito mais longo) e silêncio digital
+    (decoder não gerou nada audível). Nenhum limiar pega TODA alucinação -
+    ruído na duração exata esperada passa - mas os três pegam as formas mais
+    comuns e, combinados com os parâmetros conservadores e o saneamento de
+    texto, transformam a falha silenciosa (ruído misturado no mp3, sem erro
+    na UI) em erro explícito que a narração reporta.
+    """
+    expected_s = max(len(text), 1) / CHARS_PER_SECOND
+    duration = audio.duration_seconds
+    if duration < 0.4 * expected_s:
+        raise AudioValidationError(
+            f"bloco de {len(text)} caracteres gerou {duration:.1f}s de áudio "
+            f"(esperado ~{expected_s:.1f}s): texto provavelmente engolido "
+            "pelo decoder do XTTS"
+        )
+    # Piso absoluto de 3s no teto: texto curto tem áudio curto, mas o XTTS
+    # nunca fala "Ok." em menos de ~0,5s e o floor evita falso positivo em
+    # blocos de poucos caracteres.
+    if duration > max(2.5 * expected_s, 3.0):
+        raise AudioValidationError(
+            f"bloco de {len(text)} caracteres gerou {duration:.1f}s de áudio "
+            f"(esperado ~{expected_s:.1f}s): possível laço de repetição "
+            "do decoder do XTTS"
+        )
+    if audio.rms < audio.max_possible_amplitude * 0.003:  # ~ -50 dBFS
+        raise AudioValidationError(
+            f"bloco de {len(text)} caracteres gerou áudio praticamente em "
+            "silêncio: o decoder do XTTS não produziu fala audível"
+        )
 
 
 def _parse_version(raw: str) -> tuple[int, ...] | None:
@@ -256,7 +319,7 @@ class XTTSSynthesizer:
         # duplicidade. O lock protege o check-then-load; o dobro do check
         # evita contention.
         self._load_lock = threading.Lock()
-        # Motivo do envenenamento (timeout). Detalhe em `_synthesize_timed`.
+        # Motivo do envenenamento (timeout). Detalhe em `_synthesize_attempt`.
         self._poisoned: str | None = None
 
     def _ensure_loaded(self) -> object:
@@ -331,6 +394,45 @@ class XTTSSynthesizer:
                 "liberar a CPU e voltar a narrar."
             )
         tts = self._ensure_loaded()
+        failures: list[str] = []
+        # Uma tentativa por passo da escada: áudio implausível (bloco ruim
+        # detectado na validação) desce a temperatura e tenta de novo; erro do
+        # motor (exceção do TTS) e timeout passam direto - retry não conserta
+        # engine quebrado nem thread abandonada na CPU.
+        for attempt in _XTTS_ATTEMPTS:
+            try:
+                return self._synthesize_attempt(
+                    tts,
+                    text,
+                    reference_audios,
+                    temperature=attempt["temperature"],
+                    repetition_penalty=attempt["repetition_penalty"],
+                )
+            except SynthesisTimeoutError:
+                raise
+            except AudioValidationError as exc:
+                failures.append(
+                    f"[temperature={attempt['temperature']}, "
+                    f"repetition_penalty={attempt['repetition_penalty']}] {exc}"
+                )
+        raise AudioValidationError(
+            f"O XTTS gerou áudio inválido para o bloco de {len(text)} caracteres "
+            f"após {len(_XTTS_ATTEMPTS)} tentativas (temperatura decrescente). "
+            "Tente re-narrar; se persistir, revise o texto do bloco "
+            "(símbolos estranhos e frases muito longas favorecem alucinação). "
+            "Detalhes:\n- " + "\n- ".join(failures)
+        )
+
+    def _synthesize_attempt(
+        self,
+        tts: object,
+        text: str,
+        reference_audios: Sequence[Path],
+        *,
+        temperature: float,
+        repetition_penalty: float,
+    ) -> AudioSegment:
+        """Uma chamada ao motor, com timeout e validação do áudio resultante."""
         # Gera em um WAV temporário e carrega via pydub (mantém o retorno do
         # protocolo como AudioSegment, pronto para export em `export.py`).
         import tempfile
@@ -341,7 +443,7 @@ class XTTSSynthesizer:
         # Timeout por thread: `tts_to_file` é uma chamada bloqueante em C que não
         # expõe cancelamento, então a única forma de não deixar um job pendurado
         # pra sempre é esperar com limite e reportar. A thread abandonada NÃO
-        # morre (limitação do CPython), por isso o envenenamento acima.
+        # morre (limitação do CPython), por isso o envenenamento abaixo.
         box: dict[str, AudioSegment] = {}
         err: list[BaseException] = []
 
@@ -352,6 +454,8 @@ class XTTSSynthesizer:
                     speaker_wav=[str(p) for p in reference_audios],
                     language="pt",
                     file_path=str(tmp_path),
+                    temperature=temperature,
+                    repetition_penalty=repetition_penalty,
                 )
                 box["audio"] = AudioSegment.from_wav(tmp_path)
             except BaseException as exc:  # repassado à thread pai via `err`
@@ -374,7 +478,9 @@ class XTTSSynthesizer:
                 )
             if err:
                 raise err[0]
-            return box["audio"]
+            audio = box["audio"]
+            validate_block_audio(text, audio)
+            return audio
         finally:
             # No timeout a thread ainda pode estar escrevendo o WAV; no Windows
             # unlink de arquivo em uso falha, então toleramos e deixamos o SO
