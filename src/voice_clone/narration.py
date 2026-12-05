@@ -17,12 +17,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from voice_clone.security import validate_script
-from voice_clone.synthesis import Synthesizer
+from voice_clone.synthesis import CHARS_PER_SECOND, Synthesizer
 
 __all__ = [
     "CHARS_PER_SECOND",
@@ -38,11 +39,17 @@ __all__ = [
 
 _MANIFEST_NAME = ".manifest.json"
 
-# Medido no motor real (XTTS-v2, voz "minha-voz", pt-BR): 186 caracteres
-# produziram 23,99 s de áudio ≈ 7,75 chars/s. É uma estimativa para o corte
-# por tempo; a duração final depende da voz, do texto e da velocidade aplicada
-# na exportação (que acontece depois do corte).
-CHARS_PER_SECOND = 7.75
+# Sobrevivem ao saneamento: letras/dígitos (\w cobre os acentos do pt-BR),
+# espaços, a pontuação/símbolos de leitura consagrada (moeda, porcentagem,
+# frações e hífen de palavra composta, que é falável) e os placeholders
+# \ue000/\ue001 dos ordinais pt-BR (\u00aa/\u00ba protegidos do NFKC acima).
+# Todo o resto (emoji, setas, símbolos matemáticos, controles, zero-width)
+# é removido.
+_UNPRONOUNCEABLE = re.compile(r"[^\w\s,.!?;:%\"'()$€£/\ue000\ue001-]+")
+
+# Nota: CHARS_PER_SECOND (taxa de fala medida no motor real: 186 caracteres →
+# 23,99 s ≈ 7,75 chars/s) agora vive em synthesis.py, onde também valida a
+# plausibilidade do áudio gerado; é reexportado aqui para o corte por tempo.
 
 
 class NarrationCancelledError(Exception):
@@ -74,8 +81,37 @@ def sanitize_for_tts(text: str) -> str:
     "Dr," (a leitura "doutor" não muda). Vírgula no fim do bloco sai porque o
     bloco é tocado sozinho e terminaria com a entonação suspensa de quem não
     terminou a frase.
+
+    Travessões (em/en dash) viram vírgula: o tokenizer do XTTS não tem token
+    para "—" e, sem limite de frase (o ponto vira vírgula acima), blocos com
+    travessão entravam no GPT decoder e alucinavam - saía ruído no lugar da
+    fala. O mesmo vale para o que não é falável (emoji, símbolos, controles):
+    sai do texto em vez de virar palavra estranha. "NFKC" normaliza o resto
+    dos olhos-melindrosos do Unicode (NBSP, aspas curvas, ligaduras) para o
+    equivalente ASCII que o tokenizer conhece; os ordinais pt-BR ("3ª", "7º")
+    são protegidos antes, porque o NFKC os decompõe em "3a"/"7o".
     """
-    t = text.replace("\u2026", ",")  # ellipsis unicode
+    # Protege os ordinais pt-BR do NFKC (que viraria "3ª" → "3a", "7º" → "7o")
+    # com placeholders da área privada: sem decomposição no NFKC e invisíveis
+    # para todos os passos abaixo; restaurados no fim.
+    t = text.replace("\u00aa", "\ue000").replace("\u00ba", "\ue001")
+    # Travessão/meia-risca → vírgula (antes do NFKC, que os reduziria a hífen:
+    # hífen não abre a pausa de quebra de oração que o travessão pede).
+    t = t.replace("\u2014", ",").replace("\u2013", ",")
+    # NBSP → espaço, ligaduras e expoentes → formas simples: tudo que o
+    # tokenizer do XTTS sabe ler.
+    t = unicodedata.normalize("NFKC", t)
+    # Aspas/apóstrofo curvos → equivalentes ASCII: o NFKC NÃO os decompõe e o
+    # filtro abaixo os removeria - e remover apóstrofo cola palavras
+    # ("d'água" → "dágua").
+    t = t.replace("\u2018", "'").replace("\u2019", "'")
+    t = t.replace("\u201c", '"').replace("\u201d", '"')
+    # Emoji, setas, símbolos matemáticos, caracteres de controle/zero-width:
+    # o XTTS não sabe falá-los e eles entram no decoder como ruído. Vira
+    # espaço (e não "") para não colar palavras que o símbolo separava
+    # ("5+5" → "5 5", não "55"); os espaços duplicados são colapsados abaixo.
+    t = _UNPRONOUNCEABLE.sub(" ", t)
+    t = t.replace("\u2026", ",")  # ellipsis unicode
     t = re.sub(r"\.{2,}", ",", t)  # "..", "..." → vírgula
     t = re.sub(r"(?<!\w)\.(?!\w)", " ", t)  # ponto solto (não adjacente a palavra)
     # Milhar antes da troca geral: com vírgula "1.000" viraria "1,000" e o TTS
@@ -94,7 +130,11 @@ def sanitize_for_tts(text: str) -> str:
     t = re.sub(r"([,;:])\1+", r"\1", t)
     # Fim de texto não pede pausa pendurada. "?" e "!" ficam: são entonação,
     # não pontuação de prosódia pendente.
-    return re.sub(r"[,\s]+$", "", t)
+    # Começo de texto idem: travessão de fala inicial ("— Bom dia,") virou
+    # vírgula pendurada, que soaria como frase inacabada.
+    t = re.sub(r"\A[,\s]+", "", t)
+    t = re.sub(r"[,\s]+$", "", t)
+    return t.replace("\ue000", "\u00aa").replace("\ue001", "\u00ba")
 
 
 def _split_sentences(paragraph: str) -> list[str]:
